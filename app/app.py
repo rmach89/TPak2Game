@@ -499,8 +499,8 @@ class App:
         self.dialog = {
             "title": "Restart the game menu?", "sel": 0,
             "options": [("Restart when I close this", self.do_restart), ("Later", None)],
-            "text": "After a restart, you can swap cartridges without this app: open the N64 game's Advanced Game Options. "
-                    "This closes the app. Then close the file manager, if it's open, and the menu restarts by itself."}
+            "text": "This closes the app. If you opened it with F1, close the file manager window too: the menu only restarts once that's gone. "
+                    "Then the N64 game's Advanced Game Options has Game Boy Cartridge in it."}
 
     @staticmethod
     def after_closing(command):
@@ -775,6 +775,8 @@ class App:
         need = sum((self.width(w, 11, True) + 24 if len(w) > 1 else 30) + self.width(k, 12) + self.width(n, 16, True) + 31 for w, k, n, _ in items)
         if need > self.W - 40:                                 # short of room: leave out the keyboard's names
             items = [(w, "", n, a) for w, _, n, a in items if n]
+        room = sum((self.width(w, 11, True) + 24 if len(w) > 1 else 30) + self.width(n, 16, True) + 7 for w, k, n, _ in items if not k)
+        gap = max(4, min(24, (self.W - 60 - room) / len(items))) if need > self.W - 40 else 24
         for which, key, label, action in items:
             start = x
             if len(which) > 1:
@@ -782,8 +784,8 @@ class App:
             else:
                 self.face(x + 10, y, which)
                 x += 30
-            x += self.text(key, x, y - 8, 12, MUTED) + 7
-            x += self.text(label, x, y - 11, 16, INK, True) + 24
+            x += self.text(key, x, y - 8, 12, MUTED) + 7 if key else 0
+            x += self.text(label, x, y - 11, 16, INK, True) + gap
             self.buttons.append((self.box(start, y - 20, x - start - 10, 40), lambda a=action: self.act(a)))
 
     def keycap(self, name, x, y):
@@ -1099,7 +1101,8 @@ class App:
         y = 76
         if self.restart:
             rc = self.plate(PLATE, 24, y, self.W - 48, 42, 14)
-            self.text("Restart the game menu to swap cartridges from Advanced Game Options.", 44, y + 10, 17, INK, True, w=self.W - 90)
+            self.text("Game Boy Cartridge isn't in Advanced Game Options yet. Press here or R to restart the menu." if self.W > 900 else
+                      "Press here or R to get the cartridge option in the game menu.", 44, y + 10, 17, INK, True, w=self.W - 90)
             self.buttons.append((rc, self.ask_restart))
             y += 50
         if not self.n64:
@@ -1194,7 +1197,8 @@ class App:
                 ty = self.para(f"Last changed {when}", tx, ty, tw, 13)
             n = len(tpak.loaded_carts(link))
             if n > 1 and ty < y + h - 92:
-                ty = self.para(f"{n} cartridges loaded. Swap them in this game's Advanced Game Options.", tx, ty, tw, 13, INK)
+                ty = self.para(f"{n} cartridges loaded. " + ("To swap them in Advanced Game Options, restart the game menu first."
+                               if self.restart else "Swap them in this game's Advanced Game Options."), tx, ty, tw, 13, INK)
             if ty < y + h - 112:
                 self.para("Play either game from its usual menu. The cartridge is in player 1's controller.", tx, ty + 2, tw, 13)
         elif g["readable"] and not g["rule"]:
