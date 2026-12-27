@@ -1,6 +1,7 @@
 import os,sys,subprocess,importlib,time,shutil
 from pathlib import Path
 import pytest
+from junk import junk
 SRC=Path(__file__).parent.parent/'app'
 WORKER=os.environ.get('TPAK_WORKER','')   # relay/worker.js from github.com/rmach89/ps5bato
 @pytest.fixture(params=['symlink','copy'])
@@ -44,7 +45,7 @@ def test_guide_covers_every_rule(t):
     assert len(guide.entries('USA',False))==6 and len(guide.entries('Europe',True))==18 and len(guide.entries('Japan',False))==16
     t.set_options(region='Europe'); t.insert(t.U/ST,t.U/RED,'gb'); assert t.load_state()['region']=='Europe'
 def test_roundtrip(t):
-    U=t.U; t.insert(U/ST,U/RED,'gb'); side=str(U/ST)+'.sav'; A,B,C=[os.urandom(0x8000) for _ in range(3)]
+    U=t.U; t.insert(U/ST,U/RED,'gb'); side=str(U/ST)+'.sav'; A,B,C=[junk() for _ in range(3)]
     assert t.load_state()['links'][str(U/ST)]['mode']==t.want
     orig=(U/RS).read_bytes()
     assert Path(side).read_bytes()==orig and Path(str(U/ST)+'.gb').read_bytes()==(U/RED).read_bytes()
@@ -63,18 +64,18 @@ def test_conf_undo(t):
     assert sorted(t.CONF.read_bytes().split(b'\n'))==sorted(before.split(b'\n'))
     assert (U/RS).read_bytes()==save and not os.path.lexists(str(U/ST)+'.sav') and not os.path.lexists(str(U/ST)+'.gb')
 def test_two_n64_one_gb(t):
-    U=t.U; S2=U/'roms/n64/Pokemon Stadium 2 (USA).n64'; t.insert(U/ST,U/RED,'gb'); t.insert(S2,U/RED,'gb'); X=os.urandom(0x8000)
+    U=t.U; S2=U/'roms/n64/Pokemon Stadium 2 (USA).n64'; t.insert(U/ST,U/RED,'gb'); t.insert(S2,U/RED,'gb'); X=junk()
     play(t,'n64',U/ST,str(U/ST)+'.sav',X); assert play(t,'n64',S2,str(S2)+'.sav',None)==X
 def test_zips_and_blank(t):
     U=t.U; z=U/'roms/n64/Perfect Dark (USA) (Rev 1).zip'; r=t.insert(z,U/'roms/gbc/Perfect Dark (USA).gbc','gbc')
     assert r.endswith('.z64') and z.exists() and t.n64_header(r)['crc']=='41F2B98FB458B466'
     assert (U/'saves/gbc/Perfect Dark (USA).srm').read_bytes()==b'\xff'*0x8000
     b=U/'roms/gb/Pokemon - Blue Version (USA, Europe).zip'; t.insert(U/ST,b,'gb'); assert Path(str(U/ST)+'.gb').stat().st_size==0x8000
-    X=os.urandom(0x8000); play(t,'n64',U/ST,str(U/ST)+'.sav',X); assert (U/'saves/gb/Pokemon - Blue Version (USA, Europe).srm').read_bytes()==X
+    X=junk(); play(t,'n64',U/ST,str(U/ST)+'.sav',X); assert (U/'saves/gb/Pokemon - Blue Version (USA, Europe).srm').read_bytes()==X
 def test_auto_state(t):
     U=t.U; t.insert(U/ST,U/RED,'gb'); s=U/'saves/gb/Pokemon - Red Version (USA, Europe).state.auto'; s.write_bytes(b'old')
     play(t,'n64',U/ST,str(U/ST)+'.sav',None); assert s.exists()
-    play(t,'n64',U/ST,str(U/ST)+'.sav',os.urandom(0x8000)); assert not s.exists() and list(t.BACKUPS.rglob('*state.auto'))
+    play(t,'n64',U/ST,str(U/ST)+'.sav',junk()); assert not s.exists() and list(t.BACKUPS.rglob('*state.auto'))
 def test_existing_manual_and_short_and_wrongcore(t):
     U=t.U; m=Path(str(U/ST)+'.sav'); m.write_bytes(b'mine'); t.insert(U/ST,U/RED,'gb')
     assert any(p.read_bytes()==b'mine' for p in t.BACKUPS.rglob('*.sav'))
@@ -83,7 +84,7 @@ def test_existing_manual_and_short_and_wrongcore(t):
     play(t,'n64',U/ST,m,None); l=t.load_state()['links'][str(U/ST)]; assert t.status(str(U/ST),l)[0]
 def test_conflict_keeps_both(t):
     if t.want!='copy': pytest.skip()
-    U=t.U; t.insert(U/ST,U/RED,'gb'); side=Path(str(U/ST)+'.sav'); A,B=os.urandom(0x8000),os.urandom(0x8000)
+    U=t.U; t.insert(U/ST,U/RED,'gb'); side=Path(str(U/ST)+'.sav'); A,B=junk(),junk()
     (U/RS).write_bytes(A); time.sleep(.02); side.write_bytes(B); t.sync_all()
     assert (U/RS).read_bytes()==B==side.read_bytes() and A in [p.read_bytes() for p in t.BACKUPS.rglob('*.srm')]
 def test_missing_never_raises(t):
@@ -108,7 +109,7 @@ def test_guard(t,rom,sysn,make):
     play(t,sysn,rom,S,b'\xff'*0x8000); assert S.read_bytes()==b'\xff'*0x8000   # erasing on Game Boy is allowed
 def test_other_games_never_guarded(t):
     U=t.U; g=U/'roms/gbc/Mario Golf (USA).gbc'; N=U/'roms/n64/Mario Golf (USA).v64'; t.insert(N,g,'gbc'); S=U/'saves/gbc/Mario Golf (USA).srm'
-    S.write_bytes(gen1()); X=os.urandom(0x8000); play(t,'n64',N,str(N)+'.sav',X); assert S.read_bytes()==X
+    S.write_bytes(gen1()); X=junk(); play(t,'n64',N,str(N)+'.sav',X); assert S.read_bytes()==X
     assert t.pokemon_save_ok(U/'roms/gb/Pocket Monsters - Midori (Japan).gb',gen1()) is None
 def test_damaged_rom(t):
     U=t.U; d=bytearray((U/RED).read_bytes()); d[0x140]^=1; (U/RED).write_bytes(d)
@@ -124,7 +125,7 @@ def test_art_read_only(t):
     before=snap(); art=t.scan_art(); f=lambda p:Path(t.find_art(art,U/p) or 'none').name
     assert f(ST)=='x.png' and f('roms/n64/Pokemon Stadium 2 (USA).n64').endswith('-cartridge.png') and f('roms/n64/Mario Golf (USA).v64')=='Mario Golf (USA).jpg'
     assert f('roms/n64/Mario Tennis (Europe).z64')==f('roms/n64/Perfect Dark (USA) (Rev 1).z64')==f(RED)=='none'
-    t.insert(U/ST,U/RED,'gb'); play(t,'n64',U/ST,str(U/ST)+'.sav',os.urandom(0x8000)); t.sync_all(); t.eject(str(U/ST)); assert snap()==before
+    t.insert(U/ST,U/RED,'gb'); play(t,'n64',U/ST,str(U/ST)+'.sav',junk()); t.sync_all(); t.eject(str(U/ST)); assert snap()==before
     (t.PICTURES/'n64').mkdir(parents=True); (t.PICTURES/'n64/Mario Tennis.png').write_bytes(b'x'); assert f('roms/n64/Mario Tennis (Europe).z64')=='Mario Tennis.png'
 
 import json,urllib.request
@@ -177,9 +178,9 @@ def choose(t,gb,rom=ST): t.conf_edit({t.cart_key(t.U/rom):t.esmenu.cart_id(t.U/g
 def test_swap_from_menu(t):
     U=t.U; t.insert(U/ST,U/RED,'gb',[str(U/RED),str(U/BLUE)]); side=str(U/ST)+'.sav'; BS=U/'saves/gb/Pokemon - Blue Version (USA, Europe).srm'
     assert [n for n,_ in t.loaded_carts(t.load_state()['links'][str(U/ST)])]==['Pokemon - Blue Version','Pokemon - Red Version']
-    red=(U/RS).read_bytes(); B=os.urandom(0x8000); BS.write_bytes(B)
+    red=(U/RS).read_bytes(); B=junk(); BS.write_bytes(B)
     choose(t,BLUE); assert play(t,'n64',U/ST,side,None)==B                      # Blue is in the pak
-    X=os.urandom(0x8000); play(t,'n64',U/ST,side,X); assert BS.read_bytes()==X and (U/RS).read_bytes()==red
+    X=junk(); play(t,'n64',U/ST,side,X); assert BS.read_bytes()==X and (U/RS).read_bytes()==red
     assert b'POKEMON BLUE' in Path(str(U/ST)+'.gb').read_bytes()
     choose(t,RED); assert play(t,'n64',U/ST,side,None)==red and BS.read_bytes()==X
     t.conf_edit({t.cart_key(U/ST):None}); assert play(t,'n64',U/ST,side,None)==red   # Auto keeps the last one

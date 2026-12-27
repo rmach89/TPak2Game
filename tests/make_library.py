@@ -1,4 +1,5 @@
 import sys,os,zipfile
+from junk import junk
 from pathlib import Path
 U=Path(sys.argv[1])
 def gb(title,cart,ram,jp=0,cgb=0):
@@ -27,8 +28,8 @@ with zipfile.ZipFile(G/'Pokemon - Blue Version (USA, Europe).zip','w') as z: z.w
 (C/'Mario Golf (USA).gbc').write_bytes(gb('MARIO GOLF',0x1b,3,0,0x80))
 (C/'Mario Tennis (USA).gbc').write_bytes(gb('MARIO TENNIS',0x1b,3,0,0x80))
 (C/'Perfect Dark (USA).gbc').write_bytes(gb('PERFECT DARK',0x1b,3,0,0xC0))
-(U/'saves/gb/Pokemon - Red Version (USA, Europe).srm').write_bytes(os.urandom(0x8000))
-(U/'saves/gbc/Mario Golf (USA).srm').write_bytes(os.urandom(0x8000))
+(U/'saves/gb/Pokemon - Red Version (USA, Europe).srm').write_bytes(junk())
+(U/'saves/gbc/Mario Golf (USA).srm').write_bytes(junk())
 (U/'system/batocera.conf').write_bytes('system.language=en_US\n# comment\nn64["Pokemon Stadium (USA).z64"].emulator=mupen64plus\nglobal.name=caf\u00e9\n'.encode('latin1'))
 
 (N/'Mario Golf 64 (Japan).z64').write_bytes(n64('734F816BC6A6EB67','J'))

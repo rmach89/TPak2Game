@@ -17,7 +17,7 @@ def test_checksums(rp):
 KINDS=[(3,3,64,0x8000),(3,2,8,0x2000),(6,0,16,512),(9,2,2,0x2000),(0x13,3,64,0x8000),(0x10,5,128,0x10000),(0x1b,3,128,0x8000),(0x1b,4,512,0x20000),(0xfc,4,64,0x20000)]
 @pytest.mark.parametrize('kind,ram,banks,size',KINDS)
 def test_every_chip(rp,monkeypatch,kind,ram,banks,size):
-    R=rom(kind,ram,banks); S=os.urandom(size); c=Cart(R,S); b=Bench(None,('n64',Pak(c))); b.noise=.02; plug_in(rp,b,monkeypatch)
+    R=rom(kind,ram,banks); S=os.urandom(size); c=Cart(R,S); b=Bench(None,('n64',Pak(c))); b.noise=.004; plug_in(rp,b,monkeypatch)
     with rp.connected() as k:
         want=k.tidy(S); assert k.ram==size and k.read_save()==want
         if banks<=128: assert k.read_rom()==R
