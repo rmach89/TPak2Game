@@ -204,14 +204,12 @@ class App:
                 "text": "The N64 emulator only switches its Transfer Pak on for ROMs it recognises, and it doesn't "
                         "know this one. It may be a translation, a hack or a bad dump. Try an unmodified copy."}
             return
-        fitting = [x for x in self.gb if not g["rule"] or tpak.fits(g["rule"], x)]
+        fitting = [x for x in self.gb if tpak.fits(g["pairs"], x)]
         items = [x for x in fitting if tpak.same_region(g["region"], x)]
-        self.picker = {"game": g, "right": items, "items": items or fitting or self.gb, "sel": 0, "top": 0, "all": not items,
-                       "note": "Games that work with it" if items else
-                       "You only have this from another region" if fitting else "No matching game found, so this is everything"}
-        items.sort(key=lambda x: not tpak.save_file(x["path"], x["system"]).exists())
-        self.picker["right"] = [REAL] + items if items else []
-        self.picker["items"] = [REAL] + self.picker["items"]
+        note = ("Games that work with it" if items else "You only have this from another region" if fitting else
+                "None of your Game Boy games work with this one")
+        items = sorted(items or fitting, key=lambda x: not tpak.save_file(x["path"], x["system"]).exists())
+        self.picker = {"game": g, "right": [REAL] + items, "items": [REAL] + items, "top": 0, "all": False, "note": note, "why": note}
         self.picker["sel"] = min(1, len(self.picker["items"]) - 1)
         link = self.state["links"].get(g["path"])
         for i, x in enumerate(self.picker["items"]):
@@ -222,7 +220,7 @@ class App:
         p = self.picker
         p["all"] = not p["all"]
         p["items"] = [REAL] + self.gb if p["all"] else p["right"]
-        p["note"] = "All Game Boy games" if p["all"] else "Games that work with it"
+        p["note"] = "All your Game Boy games. Most won't do anything here" if p["all"] else p["why"]
         p["sel"], p["top"] = min(1, len(p["items"]) - 1), 0
 
     def pick(self):
@@ -392,7 +390,7 @@ class App:
                 tpak.set_live(g["path"], True)
             self.job(work, lambda: (self.real_items(), self.say("Live is on. Start the N64 game as usual.")), "One moment...")
 
-        fits = not g["rule"] or any(x["path"] == info["rom"][0] and tpak.fits(g["rule"], x) and tpak.same_region(g["region"], x) for x in self.gb)
+        fits = any(x["path"] == info["rom"][0] and tpak.fits(g["pairs"], x) and tpak.same_region(g["region"], x) for x in self.gb)
         self.dialog = {
             "title": "Play live from the cartridge?", "sel": 0, "options": [("Turn on", go), ("Cancel", None)],
             "text": "Experimental: not tried with a real cartridge yet. " + ("" if fits else f"{info['title']} probably won't work with this N64 game. ") +
@@ -616,7 +614,7 @@ class App:
                 self.picker = None
             elif a == "eject":
                 self.toggle_cart()
-            elif a == "alt" and self.picker["right"]:
+            elif a == "alt" and self.gb:
                 self.toggle_all()
         elif self.real:
             if a == "ok" and items:
@@ -1234,6 +1232,8 @@ class App:
             self.text(x["name"], px, y + 7, 17, INK, True, w=w - tw - 20)
             if link and x["path"] == link["gb"]:
                 sub, color = "In the pak now", YELLOW
+            elif not tpak.fits(g["pairs"], x):
+                sub, color = "Not made for this N64 game", ORANGE
             elif not tpak.same_region(g["region"], x):
                 sub, color = "Different region: probably won't be accepted", ORANGE
             elif x["ram"] == 0:
@@ -1250,9 +1250,20 @@ class App:
         if link and not real:
             on = p["items"][p["sel"]]["path"] in link.get("loaded", ())
             hints.append(("n", "Del", "Unload" if on else "Load", "eject"))
-        if p["right"]:
+        if self.gb:
             hints.append(("w", "A", "Show matching" if p["all"] else "Show all", "alt"))
+        if len(p["items"]) == 1:                               # nothing fits: say what would
+            works = self.works_with(g)
+            self.plate(PANEL, 24, 160, self.W - 48, 150, 18)
+            self.text("You don't have a Game Boy game for this one", 46, 176, 21, YELLOW, True, w=self.W - 92)
+            self.para(f"It works with: {', '.join(works)}." if works else "The guide lists which games go together.", 46, 212, self.W - 92, 16, INK)
+            self.text("Add it to roms/gb or roms/gbc, then open this app again.", 46, 276, 13, MUTED, w=self.W - 92)
         self.hints(hints + [("s", "Esc", "Back", "back")])
+
+    def works_with(self, g):
+        """Names of the Game Boy games that go with an N64 game."""
+        rows = guide.JAPAN + guide.EXCLUSIVE + guide.WEST if g["region"] == "Japan" else guide.WEST + guide.EXCLUSIVE
+        return next(([name for name, _ in carts] for rule, _, carts, _ in rows if rule == g["pairs"]), [])
 
     def draw_real(self):
         p, info = self.real, self.real["info"]

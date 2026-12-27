@@ -221,3 +221,27 @@ def test_emulationstation_reads_it(t,loader):
     cores=[l.split('|')[1:] for l in out if l.startswith('CORE')]
     assert [c[:3] for c in cores if not c[2].startswith('tpak_')]==[['gb','libretro','gambatte'],['n64','mupen64plus','glide64mk2'],['n64','mupen64plus','gliden64'],['n64','libretro','mupen64plus-next'],['n64','libretro','parallel_n64']]
     cmd=next(c[3] for c in cores if c[2]==CORE); assert cmd.endswith('-emulator libretro -core mupen64plus-next') and '%ROM%' in cmd and [c[4] for c in cores if c[2]=='glide64mk2']==['true']
+def test_lists_only_what_fits(t,monkeypatch):
+    os.environ['SDL_VIDEODRIVER']='dummy'; import pygame,app; importlib.reload(app); pygame.display.init(); pygame.font.init()
+    N=t.U/'roms/n64'; (N/'Pokemon Stadium 2 (Europe).7z').write_bytes(b'7z'); (N/"Mickey's Speedway USA (USA).z64").write_bytes((N/'Pokemon Stadium (USA).z64').read_bytes().replace(bytes.fromhex('90F5D9B39D0EDCF0'),bytes.fromhex('FA8C4571BBE7F9C0')))
+    monkeypatch.setattr(app.tpak,'newer_version',lambda:None); a=app.App(pygame.display.set_mode((640,480)))
+    def wait():
+        while not a.result: time.sleep(.01)
+        a.finish_job()
+    wait(); a.dialog=None
+    def names(want,region='USA'):
+        a.region=region; a.apply_region(); a.sel=[g['name'] for g in a.n64].index(want); a.choose(); a.draw(); return [x['name'] for x in a.picker['items']]
+    assert names('Pokemon Stadium')==['Real cartridge','Pokemon - Red Version','Pokemon - Blue Version']
+    assert names("Mickey's Speedway USA")==['Real cartridge'] and 'None of your' in a.picker['note'] and a.works_with(a.picker['game'])==["Mickey's Speedway USA"]
+    a.act('alt'); a.draw(); assert len(a.picker['items'])==len(a.gb)+1; a.act('alt'); assert len(a.picker['items'])==1
+    assert names('Pokemon Stadium 2','Europe')==['Real cartridge','Pokemon - Red Version','Pokemon - Blue Version','Pokemon - Gold Version']   # a .7z, by its name
+def test_every_supported_name_is_guessed(t):
+    import guide
+    for rows,region in ((guide.WEST,'USA'),(guide.JAPAN+guide.EXCLUSIVE,'Japan')):
+        for rule,name,_,_ in rows:
+            if rule not in ('pawa1','pawa2'): assert {'stadium0':'gen1'}.get(rule,rule)==t.guess_rule(name+'.7z',region),name
+def test_unpacked_but_unsupported(t):
+    import zipfile; z=t.U/'roms/n64/Pokemon Stadium (Hacked).zip'
+    with zipfile.ZipFile(z,'w') as f: f.writestr('x.z64',(t.U/'roms/n64/Pokemon Stadium (Hack = #1).z64').read_bytes())
+    with pytest.raises(t.PakError,match="doesn't know this version"): t.insert(z,t.U/RED,'gb')
+    assert z.exists() and not z.with_suffix('.z64').exists()

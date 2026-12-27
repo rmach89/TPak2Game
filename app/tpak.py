@@ -92,6 +92,24 @@ N64_NAMES = re.compile(
 )
 
 
+# Which pairing a file name points to, for an N64 game that can't be read yet (.7z). First match wins.
+NAME_RULES = (
+    (r"(pokemon|pocket monsters) stadium (2|gold|kin|gin|g s|gs)", "gen12"), (r"(pokemon|pocket monsters) stadium", "gen1"),
+    (r"perfect dark", "pd"), (r"mario golf", "golf"), (r"mario tennis", "tennis"), (r"mickey.*speedway", "mickey"),
+    (r"robot ponko", "robopon"), (r"nushi tsuri.*shiokaze", "nushi4"), (r"nushi tsuri", "nushi2"), (r"b daman", "bdaman"),
+    (r"super robot taisen", "srt"), (r"puyo puyo.*party", "puyo"), (r"beast wars", "beast"), (r"choro ?q", "choro"),
+    (r"ultraman battle", "any"),
+)
+
+
+def guess_rule(path, region):
+    """The pairing by name. Japan's own Stadium 2 is the game that the rest of the world got as Stadium 1."""
+    name = norm(Path(path).stem)
+    if region == "Japan" and re.search(r"(pokemon|pocket monsters) stadium 2", name):
+        return "gen1"
+    return next((rule for pattern, rule in NAME_RULES if re.search(pattern, name)), None)
+
+
 def log(msg):
     with contextlib.suppress(OSError):
         LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +332,7 @@ def n64_game(path):
         region = next(iter(tags)) if len(tags) == 1 else None
     return {
         "path": str(path), "name": nice(path), "rule": rule, "readable": info is not None,
+        "pairs": rule or (guess_rule(path, region) if info is None else None),       # what to list cartridges by
         "region": region, "exclusive": rule in EXCLUSIVE_RULES, "archive": path.suffix.lower() in ARCHIVES,
     }
 
@@ -749,7 +768,13 @@ def insert(n64, gb, system, matches=()):
     if not core_available():
         raise PakError("This Batocera build doesn't include the Mupen64Plus-Next N64 core, which the Transfer Pak needs.")
     if n64.suffix.lower() in ARCHIVES:
+        had = {n64.with_suffix(e) for e in N64_EXTS if n64.with_suffix(e).exists()}
         n64 = unpack_n64(n64)
+        if not n64_game(n64)["rule"]:                          # only now can its version be checked
+            if n64 not in had:
+                n64.unlink()
+            raise PakError("The N64 emulator doesn't know this version of the game, so its Transfer Pak wouldn't work. "
+                           "Try an unmodified copy.")
     ready_cart(gb)
     with locked():
         state = load_state()
