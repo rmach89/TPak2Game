@@ -1,0 +1,1469 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""TPak2Game: the window. Works with a gamepad, keyboard or mouse."""
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+import pygame  # noqa: E402
+import pygame.gfxdraw  # noqa: E402
+
+import guide  # noqa: E402
+import pokesave  # noqa: E402
+import realpak  # noqa: E402
+import tpak  # noqa: E402
+
+INK, MUTED, DARK, EDGE = (255, 255, 255), (188, 200, 240), (26, 20, 56), (12, 10, 38)
+SKY, DUSK = (44, 74, 190), (62, 22, 104)          # background, top to bottom
+PLATE, PANEL, WELL = (70, 92, 200), (38, 36, 108), (24, 22, 74)
+RED, GREEN, BLUE, YELLOW = (226, 48, 52), (24, 168, 84), (44, 98, 232), (255, 200, 28)   # the four button colors
+MINT, ORANGE = (128, 255, 160), (255, 186, 92)    # good and bad news, readable on blue
+POKEMON_SHELLS = (   # words in the name, plastic, label, see-through
+    (r"\bred\b|\baka\b", (206, 34, 40), (120, 18, 26), False), (r"\bblue\b|\bao\b", (38, 80, 196), (18, 40, 120), False),
+    (r"yellow|pikachu", (240, 196, 32), (178, 112, 10), False), (r"green|midori", (40, 140, 74), (16, 80, 44), False),
+    (r"gold|gld|\bkin\b", (198, 160, 72), (124, 88, 24), False), (r"silver|slv|\bgin\b", (178, 182, 192), (92, 100, 122), False),
+    (r"crystal", (120, 176, 214), (40, 96, 160), True),
+)
+REAL = {"real": True, "path": "", "name": "Real cartridge", "system": ""}      # first row of every cartridge list
+LIT = {"e": BLUE, "s": GREEN, "n": YELLOW, "w": YELLOW}
+TITLE_FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "title.ttf")
+FONT_DIRS = ("/usr/share/fonts/dejavu", "/usr/share/fonts/truetype/dejavu")
+
+
+def mix(a, b, t):
+    return tuple(int(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def shade(c, k):
+    """k above 1 lightens, below 1 darkens."""
+    return mix(c, (255, 255, 255), k - 1) if k > 1 else tuple(int(v * k) for v in c)
+
+
+class App:
+    def __init__(self, screen):
+        self.screen = screen
+        self.fonts, self.plates, self.buttons = {}, {}, []
+        self.stage, self.still, self.born = None, None, time.time()
+        self.sel, self.top = 0, 0
+        self.picker = None      # {"game", "items", "sel", "top", "all"}
+        self.dialog = None      # {"title", "text", "options": [(label, fn)], "sel"}
+        self.busy = "Reading your games..."
+        self.toast, self.toast_until = None, 0
+        self.n64, self.library, self.gb = [], [], []   # n64 is the part of the library that is on screen
+        self.art, self.cancel = {}, None
+        self.guide = None       # {"items", "sel", "top"}
+        self.mover = None       # {"games", "sides": [{"game", "place", "sel", "top"}] * 2, "side"}
+        self.real = None        # {"game", "info" or "problem", "items": [(label, line, fn)], "sel", "top"}
+        self.state = tpak.load_state()
+        self.region, self.extras = self.state.get("region"), bool(self.state.get("japan_extras"))
+        self.restart = False
+        self.running, self.dirty, self.result = True, True, None
+        self.resize()
+        self.job(self.load, self.offer_pictures)
+
+    def resize(self):
+        w, h = self.screen.get_size()
+        self.s = min(w / 960, h / 600) if h > 600 else min(w / 720, h / 520)  # bigger text on small screens
+        self.W, self.H = w / self.s, h / self.s
+        self.fonts.clear()
+        self.plates.clear()
+        self.backdrop = self.make_backdrop(w, h)
+
+    @staticmethod
+    def make_backdrop(w, h):
+        """A tiny noise texture stretched until it blurs, the way the N64 filtered everything."""
+        rnd = random.Random(64)
+        tiny = pygame.Surface((22, 13))
+        for y in range(13):
+            for x in range(22):
+                c = mix(SKY, DUSK, y / 12)
+                tiny.set_at((x, y), shade(c, rnd.uniform(.72, 1.12)))
+        for _ in range(3):
+            tiny = pygame.transform.smoothscale(tiny, (tiny.get_width() * 2, tiny.get_height() * 2))
+        return pygame.transform.smoothscale(tiny, (w, h)).convert()
+
+    # ------------------------------------------------------------- background work
+    def load(self):
+        self.library, self.gb = tpak.scan_n64(), tpak.scan_gb()
+        self.art = tpak.scan_art()
+        for system in ("n64", "gb", "gbc"):
+            (tpak.PICTURES / system).mkdir(parents=True, exist_ok=True)
+        if self.region not in guide.REGIONS:
+            self.region = tpak.guess_region(self.library)
+        tpak.load_new({g["path"]: self.matches(g) for g in self.library})
+
+    def matches(self, g):
+        """Game Boy games to load for an N64 game without being asked."""
+        if not g["rule"] or g["rule"] == "any":
+            return []
+        return [x["path"] for x in self.gb if tpak.fits(g["rule"], x) and tpak.same_region(g["region"], x)]
+
+    def job(self, fn, done, busy=None):
+        self.busy = busy or self.busy
+
+        def run():
+            error = None
+            try:
+                fn()
+            except tpak.PakError as e:
+                error = str(e)
+            except OSError as e:
+                tpak.log(f"gui: {e!r}")
+                error = f"The drive refused that: {e.strerror or e}."
+            except Exception as e:
+                tpak.log(f"gui: {e!r}")
+                error = f"Something unexpected went wrong. Details are in {tpak.LOG}."
+            self.result = (error, done)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def finish_job(self):
+        error, done = self.result
+        self.result, self.busy = None, None
+        self.refresh()
+        if error:
+            self.dialog = {"title": "That didn't work", "text": error, "options": [("OK", None)], "sel": 0}
+        elif done:
+            done()
+        self.dirty = True
+
+    def refresh(self):
+        self.state = tpak.load_state()
+        self.restart = tpak.needs_restart(self.state)
+        known = {g["path"] for g in self.library}
+        self.library += [tpak.n64_game(p) for p in self.state["links"] if p not in known and Path(p).exists()]
+        # hide an archive once its unpacked copy is there
+        plain = {str(Path(g["path"]).with_suffix("")) for g in self.library if not g["archive"]}
+        self.library = [g for g in self.library if not (g["archive"] and str(Path(g["path"]).with_suffix("")) in plain)]
+        self.library.sort(key=lambda g: (g["rule"] is None and g["readable"], g["exclusive"], tpak.norm(g["name"])))
+        self.apply_region()
+
+    def apply_region(self):
+        """Show this region's games. One with a cartridge in it always stays in view."""
+        current = self.game()
+        self.n64 = [g for g in self.library
+                    if g["path"] in self.state["links"] or tpak.in_region(g, self.region, self.extras)]
+        self.sel = next((i for i, g in enumerate(self.n64) if current and g["path"] == current["path"]), 0)
+        if self.guide:
+            self.open_guide()
+
+    def set_region(self, step):
+        self.region = guide.REGIONS[(guide.REGIONS.index(self.region) + step) % len(guide.REGIONS)]
+        self.apply_region()
+        tpak.set_options(region=self.region)
+
+    def toggle_extras(self):
+        if self.region != "Japan":
+            self.extras = not self.extras
+            self.apply_region()
+            tpak.set_options(japan_extras=self.extras)
+
+    def open_guide(self):
+        """Every pairing for this region, and which halves of it are in the library."""
+        items = []
+        for (rule, name, carts, does), region, exclusive in guide.entries(self.region, self.extras):
+            own = next((g for g in self.library if g["rule"] == rule and g["region"] in (region, None)
+                        and (rule != "pd" or "perfect" in tpak.norm(g["name"]))), None)
+            have = [any(tpak.fits(rule, b) and tpak.same_region(region, b) and re.search(pattern, b["key"])
+                        for b in self.gb) for _, pattern in carts]
+            items.append({"name": name, "carts": list(zip([c[0] for c in carts], have)), "does": does,
+                          "own": own, "ready": bool(own) and any(have), "exclusive": exclusive})
+        old = self.guide or {"sel": 0, "top": 0}
+        self.guide = {"items": items, "sel": min(old["sel"], len(items) - 1), "top": old["top"]}
+
+    def from_guide(self):
+        item = self.guide["items"][self.guide["sel"]]
+        if item["own"]:
+            self.guide = None
+            self.sel = next((i for i, g in enumerate(self.n64) if g["path"] == item["own"]["path"]), self.sel)
+
+    def say(self, text):
+        self.toast, self.toast_until = text, time.time() + 4
+
+    # ------------------------------------------------------------- actions
+    def game(self):
+        return self.n64[self.sel] if self.n64 else None
+
+    def choose(self):
+        g = self.game()
+        if not g:
+            return
+        if g["readable"] and not g["rule"]:
+            self.dialog = {
+                "title": "This version won't work", "options": [("OK", None)], "sel": 0,
+                "text": "The N64 emulator only switches its Transfer Pak on for ROMs it recognises, and it doesn't "
+                        "know this one. It may be a translation, a hack or a bad dump. Try an unmodified copy."}
+            return
+        fitting = [x for x in self.gb if not g["rule"] or tpak.fits(g["rule"], x)]
+        items = [x for x in fitting if tpak.same_region(g["region"], x)]
+        self.picker = {"game": g, "right": items, "items": items or fitting or self.gb, "sel": 0, "top": 0, "all": not items,
+                       "note": "Games that work with it" if items else
+                       "You only have this from another region" if fitting else "No matching game found, so this is everything"}
+        items.sort(key=lambda x: not tpak.save_file(x["path"], x["system"]).exists())
+        self.picker["right"] = [REAL] + items if items else []
+        self.picker["items"] = [REAL] + self.picker["items"]
+        self.picker["sel"] = min(1, len(self.picker["items"]) - 1)
+        link = self.state["links"].get(g["path"])
+        for i, x in enumerate(self.picker["items"]):
+            if link and x["path"] == link["gb"]:
+                self.picker["sel"] = i
+
+    def toggle_all(self):
+        p = self.picker
+        p["all"] = not p["all"]
+        p["items"] = [REAL] + self.gb if p["all"] else p["right"]
+        p["note"] = "All Game Boy games" if p["all"] else "Games that work with it"
+        p["sel"], p["top"] = min(1, len(p["items"]) - 1), 0
+
+    def pick(self):
+        p = self.picker
+        if not p["items"]:
+            return
+        g, x = p["game"], p["items"][p["sel"]]
+        if x is REAL:
+            self.open_real(g)
+            return
+
+        def go():
+            self.picker = None
+            self.job(lambda: tpak.insert(g["path"], x["path"], x["system"], self.matches(g)),
+                     lambda: self.inserted(g, x), "Inserting the cartridge...")
+
+        if g["archive"]:
+            self.dialog = {
+                "title": "Unpack this N64 game?", "sel": 0, "options": [("Unpack and insert", go), ("Cancel", None)],
+                "text": "The Transfer Pak needs an unzipped N64 ROM. This puts an unpacked copy beside the original "
+                        "(up to 64 MB). Play the unpacked one: it shows up after you update the game list."}
+        else:
+            go()
+
+    def toggle_cart(self):
+        """Load or unload the highlighted cartridge for swapping in the game's own menu."""
+        p = self.picker
+        g, x = p["game"], p["items"][p["sel"]] if p["items"] else None
+        if x is None or x is REAL or g["path"] not in self.state["links"]:
+            return
+        self.job(lambda: tpak.toggle_loaded(g["path"], x["path"]), lambda: None, "One moment...")
+
+    def inserted(self, g, x):
+        for i, y in enumerate(self.n64):
+            if Path(y["path"]).with_suffix("") == Path(g["path"]).with_suffix("") and y["path"] in self.state["links"]:
+                self.sel = i
+        self.say(f'{x["name"]} is in the pak')
+
+    # ------------------------------------------------------------- the real cartridge
+    def open_real(self, g):
+        self.picker = None
+        self.real = {"game": g, "items": [], "sel": 0, "top": 0, "info": None, "problem": None}
+        self.look()
+
+    def look(self):
+        """Find the adapter, the pak and the cartridge, and offer what can be done with them."""
+        real, found = self.real, {}
+
+        def work():
+            found["info"] = found["problem"] = None
+            try:
+                found["info"] = tpak.look_at_cart()
+                if found["info"]["rom"] and not any(x["path"] == found["info"]["rom"][0] for x in self.gb):
+                    self.gb = tpak.scan_gb()
+            except realpak.PakError as e:
+                found["problem"] = str(e)
+
+        def done():
+            real.update(found)
+            self.real_items()
+
+        self.job(work, done, "Looking for a cartridge...")
+
+    def live(self):
+        return bool(self.state["links"].get(self.real["game"]["path"], {}).get("live"))
+
+    def real_items(self):
+        real, items = self.real, []
+        info = real["info"]
+        if info:
+            if info["ram"]:
+                items.append(("Copy save to computer", "Reads the cartridge. Doesn't change it.", self.ask_dump))
+            if info["ram"] and info["rom"]:
+                items.append(("Put save on cartridge", "Replaces the cartridge's save", lambda: self.ask_put()))
+            if not info["rom"]:
+                items.append(("Copy game to computer", "Takes a few minutes", self.ask_copy_game))
+            if 0 < info["ram"] <= tpak.LIVE_MAX and info["rom"] and not self.live():
+                items.append(("Play live: off", "Use the real cartridge's save every time", self.toggle_live))
+        if self.live():
+            items.append(("Play live: on", "Used every time it's connected", self.toggle_live))
+        items.append(("Look again", "After plugging something in or swapping", self.look))
+        real["items"], real["sel"] = items, min(real["sel"], len(items) - 1)
+
+    def with_cart(self, busy, fn, done):
+        """Run something on the cartridge while showing how far it is."""
+        def progress(percent):
+            self.busy, self.dirty = f"{busy} {percent}%", True
+
+        self.job(lambda: fn(progress), done, f"{busy}...")
+
+    def tell(self, title, text):
+        self.dialog = {"title": title, "text": text, "options": [("OK", None)], "sel": 0}
+
+    def ask_dump(self):
+        info, got = self.real["info"], {}
+
+        def done():
+            copy, used = got["result"]
+            if used:
+                self.say("The cartridge's save is on this computer")
+            else:
+                self.tell("Save copied", f"This computer doesn't have the game, so the save was only stored: {copy}")
+
+        def go():
+            self.with_cart("Reading the save", lambda p: got.update(result=tpak.dump_save(info["id"], p)), done)
+
+        if not info["rom"]:
+            go()
+            return
+        self.dialog = {
+            "title": "Copy the save to this computer?", "sel": 0, "options": [("Copy it", go), ("Cancel", None)],
+            "text": f"{tpak.nice(info['rom'][0])} on this computer will continue from the real cartridge's save. "
+                    "The save that's here now is kept in backups."}
+
+    def ask_put(self):
+        info = self.real["info"]
+        self.dialog = {
+            "title": "Replace the save on the cartridge?", "sel": 1, "options": [("Replace it", lambda: self.put(False)), ("Cancel", None)],
+            "text": "This computer's save goes on the real cartridge. The cartridge's own save is copied to this computer first. "
+                    f"Don't touch the controller, pak or cable until it's done. Cartridge: {info['title']}."}
+
+    def put(self, force):
+        info, got = self.real["info"], {}
+
+        def work(progress):
+            try:
+                got["new"] = tpak.put_save(info["id"], force, progress)
+            except realpak.Changed as e:
+                got["changed"] = str(e)
+
+        def done():
+            if "changed" in got:
+                self.dialog = {"title": "The cartridge has a different save", "text": got["changed"], "sel": 1,
+                               "options": [("Replace anyway", lambda: self.put(True)), ("Keep it", None)]}
+            else:
+                self.say("Your save is on the cartridge" if got["new"] else "The cartridge already has this save")
+
+        self.with_cart("Writing. Don't unplug", work, done)
+
+    def ask_copy_game(self):
+        info = self.real["info"]
+
+        def go():
+            self.with_cart("Copying the game", lambda p: tpak.copy_rom(info["id"], p),
+                           lambda: self.job(self.load, self.look, "Reading your games..."))
+
+        self.dialog = {
+            "title": "Copy the game to this computer?", "sel": 0, "options": [("Copy it", go), ("Cancel", None)],
+            "text": f"The emulator needs the game itself, and this computer doesn't have {info['title']}. "
+                    "This only reads the cartridge. The controller doesn't work while it's copying."}
+
+    def toggle_live(self):
+        g, info, on = self.real["game"], self.real["info"], not self.live()
+        if not on:
+            self.job(lambda: tpak.set_live(g["path"], False), self.real_items, "One moment...")
+            return
+        if g["archive"]:
+            self.tell("Unpack this N64 game first", "Go back and plug any cartridge into it. The app then makes an unpacked copy to use.")
+            return
+
+        def go():
+            def work():
+                x, system = info["rom"]
+                if self.state["links"].get(g["path"], {}).get("gb") != x:
+                    tpak.insert(g["path"], x, system, self.matches(g))
+                tpak.set_live(g["path"], True)
+            self.job(work, lambda: (self.real_items(), self.say("Live is on. Start the N64 game as usual.")), "One moment...")
+
+        fits = not g["rule"] or any(x["path"] == info["rom"][0] and tpak.fits(g["rule"], x) and tpak.same_region(g["region"], x) for x in self.gb)
+        self.dialog = {
+            "title": "Play live from the cartridge?", "sel": 0, "options": [("Turn on", go), ("Cancel", None)],
+            "text": ("" if fits else f"{info['title']} probably won't work with this N64 game. ") +
+                    f"Each time {g['name']} starts, it uses the save on the real cartridge. When you quit, your progress is written back, "
+                    "so leave everything plugged in until you're back in the menu. If nothing is connected, it uses the save on this computer."}
+
+    def eject(self):
+        g = self.game()
+        if not g or g["path"] not in self.state["links"]:
+            return
+        self.job(lambda: tpak.eject(g["path"]), lambda: self.say("Cartridge removed. Your save is untouched."), "Ejecting...")
+
+    # ------------------------------------------------------------- moving Pokemon
+    def open_mover(self):
+        found = {}
+
+        def done():
+            if len(found["games"]) < 2:
+                self.tell("Move Pokémon", "This needs two Pokémon games with a save on this computer: Red, Blue, Yellow, Gold, Silver or "
+                          "Crystal, but not the Japanese ones. Play and save in each of them first.")
+                return
+            if self.state.get("hide_move_warning"):
+                self.start_mover(found["games"])
+                return
+            start = lambda: self.start_mover(found["games"])
+            self.dialog = {
+                "title": "Before you move Pokémon", "sel": 0,
+                "options": [("Continue", start), ("Don't show again", lambda: (tpak.set_options(hide_move_warning=True), start())), ("Cancel", None)],
+                "text": "Save inside both games and close them first. Afterwards, start each game and choose Continue. "
+                        "Don't load an old save state: it brings back the old save, and the moved Pokémon can be lost or doubled."}
+
+        self.job(lambda: found.update(games=tpak.pokemon_games(self.gb)), done, "Reading your saves...")
+
+    def start_mover(self, games):
+        self.mover = {"games": games, "side": 0, "told": False,
+                      "sides": [{"game": i, "place": "Party", "sel": 0, "top": 0} for i in (0, 1)]}
+
+    def mover_side(self, i):
+        """(side, its game, the Pokemon on show)"""
+        side = self.mover["sides"][i]
+        game = self.mover["games"][side["game"]]
+        mons = game["save"].places[side["place"]]
+        side["sel"] = max(0, min(side["sel"], len(mons) - 1))
+        return side, game, mons
+
+    def mover_act(self, a):
+        m = self.mover
+        side, game, mons = self.mover_side(m["side"])
+        if a == "back":
+            self.mover = None
+        elif a in ("left", "right"):
+            m["side"] = 0 if a == "left" else 1
+        elif a in ("up", "down") and mons:
+            side["sel"] = (side["sel"] + (1 if a == "down" else -1)) % len(mons)
+        elif a in ("pgup", "pgdn"):
+            places = list(game["save"].places)
+            side.update(place=places[(places.index(side["place"]) + (1 if a == "pgdn" else -1)) % len(places)], sel=0, top=0)
+        elif a == "eject":
+            other = m["sides"][1 - m["side"]]["game"]
+            free = [i for i in range(len(m["games"])) if i != other]
+            side.update(game=free[(free.index(side["game"]) + 1) % len(free)], place="Party", sel=0, top=0)
+        elif a == "ok" and mons:
+            self.ask_move()
+
+    def ask_move(self):
+        m = self.mover
+        side, a, mons = self.mover_side(m["side"])
+        other, b, _ = self.mover_side(1 - m["side"])
+        mon, there = mons[side["sel"]], other["place"]
+        try:
+            pokesave.check(a["save"], side["place"], side["sel"], b["save"], there)
+        except pokesave.CantMove as e:
+            self.tell(f"{mon.name} can't go there", str(e))
+            return
+        text = f"{mon.name} leaves {a['name']} and joins {b['name']}, in {'the party' if there == 'Party' else there}. Both saves are backed up first."
+        if mon.gen == 2 and b["save"].gen == 1 and mon.item:
+            text += " It can't take its held item along."
+        species = mon.evolves_to(b["save"].gen)
+        go = lambda evolve: lambda: self.move_now(evolve)
+        options = [("Move it", go(False)), ("Cancel", None)]
+        if species:
+            name = pokesave.NAMES[species].title()
+            text += f" Trading makes it evolve into {name}, if you want."
+            options = [("Evolve it", go(True)), (f"Keep {mon.kind}", go(False)), ("Cancel", None)]
+        self.dialog = {"title": f"Move {mon.name}?", "text": text, "options": options, "sel": 0}
+
+    def move_now(self, evolve):
+        m = self.mover
+        side, a, mons = self.mover_side(m["side"])
+        other, b, _ = self.mover_side(1 - m["side"])
+        name, got = mons[side["sel"]].name, {}
+
+        def done():
+            m["games"][side["game"]], m["games"][other["game"]] = got["now"]
+            other["sel"] = 99                                  # show where it went
+            if not m["told"] and (a["real"] or b["real"]):
+                m["told"] = True
+                self.tell(f"{name} moved", "At least one of these games came from a real cartridge. When you're done, use Put save on cartridge "
+                          "for every game you changed. Until then the cartridges still hold the old saves.")
+            else:
+                self.say(f"{name} is now in {b['name']}")
+
+        self.job(lambda: got.update(now=tpak.move_pokemon(a, side["place"], side["sel"], b, other["place"], evolve)), done, "Moving...")
+
+    def ask_restart(self):
+        self.dialog = {
+            "title": "Restart the game menu?", "sel": 0,
+            "options": [("Restart when I close this", self.do_restart), ("Later", None)],
+            "text": "After a restart, you can swap cartridges without this app: open the N64 game's Advanced Game Options. "
+                    "This closes the app. Then close the file manager, if it's open, and the menu restarts by itself."}
+
+    @staticmethod
+    def after_closing(command):
+        """Run something once this app and the file manager are closed."""
+        script = ("sleep 2; while pidof pcmanfm >/dev/null || pgrep -f '[e]mulatorlauncher|[b]atocera-launch' >/dev/null; "
+                  "do sleep 1; done; sleep 2; " + command)
+        subprocess.Popen(["sh", "-c", script], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def do_restart(self):
+        self.after_closing(f"python3 '{tpak.__file__}' menu-on now; batocera-es-swissknife --restart")
+        self.running = False
+
+    def offer_pictures(self):
+        """Once, the first time some are missing."""
+        if self.state.get("asked_pictures") or not tpak.missing_pictures(self.library, self.gb, self.art):
+            return
+        tpak.set_options(asked_pictures=True)
+        self.ask_pictures()
+
+    def ask_pictures(self):
+        n = len(tpak.missing_pictures(self.library, self.gb, self.art))
+        if not n:
+            self.say("Every cartridge has its picture")
+            return
+        self.dialog = {
+            "title": "Get cartridge pictures?", "sel": 0, "options": [("Get them", self.get_pictures), ("Not now", None)],
+            "text": f"{n} of your Transfer Pak games {'has' if n == 1 else 'have'} no cartridge picture. ScreenScraper may have them. It is sent each "
+                    "game's file name and fingerprint. Pictures go in this app's own folder; your game lists aren't changed. "
+                    "You can do this later from the guide."}
+
+    def get_pictures(self):
+        todo = tpak.missing_pictures(self.library, self.gb, self.art)
+        self.cancel = threading.Event()
+        count = [0]
+
+        def work():
+            for i, (path, region) in enumerate(todo):
+                if self.cancel.is_set():
+                    break
+                self.busy, self.dirty = f"Getting picture {i + 1} of {len(todo)}...", True
+                count[0] += tpak.fetch_picture(path, region)
+
+        def done():
+            self.cancel = None
+            left = len(todo) - count[0]
+            self.say(f"Got {count[0]} picture{'' if count[0] == 1 else 's'}" + (f", {left} not found" if left else ""))
+
+        self.job(work, done, "Getting pictures...")
+
+    # ------------------------------------------------------------- input
+    def act(self, a):
+        """a: up down left right pgup pgdn l1 ok back eject alt guide japan move"""
+        self.dirty = True
+        if self.busy:
+            if a == "back" and self.busy.startswith("Reading"):
+                self.running = False
+            elif a == "back" and self.cancel:
+                self.cancel.set()
+                self.busy = "Stopping..."
+            return
+        if self.dialog:
+            d = self.dialog
+            if a in ("left", "up", "right", "down"):
+                step = -1 if a in ("left", "up") else 1
+                d["sel"] = (d["sel"] + step) % len(d["options"])
+            elif a in ("ok", "back"):
+                self.dialog = None
+                fn = d["options"][d["sel"]][1] if a == "ok" else None
+                if fn:
+                    fn()
+            return
+        if a == "l1":                                          # a pad's left shoulder button
+            a = "pgup" if self.picker or self.real or self.guide or self.mover else "move"
+        if self.mover:
+            self.mover_act(a)
+            return
+        view = self.picker or self.real or self.guide
+        items = view["items"] if view else self.n64
+        step = {"up": -1, "down": 1, "pgup": -8, "pgdn": 8}.get(a)
+        if step and items:
+            i = view["sel"] if view else self.sel
+            i = (i + step) % len(items) if abs(step) == 1 else max(0, min(len(items) - 1, i + step))
+            if view:
+                view["sel"] = i
+            else:
+                self.sel = i
+        elif self.picker:
+            if a == "ok":
+                self.pick()
+            elif a == "back":
+                self.picker = None
+            elif a == "eject":
+                self.toggle_cart()
+            elif a == "alt" and self.picker["right"]:
+                self.toggle_all()
+        elif self.real:
+            if a == "ok" and items:
+                items[view["sel"]][2]()
+            elif a == "back":
+                self.real = None
+        elif a in ("left", "right"):
+            self.set_region(-1 if a == "left" else 1)
+        elif a == "japan":
+            self.toggle_extras()
+        elif self.guide:
+            if a == "ok":
+                self.from_guide()
+            elif a == "eject":
+                self.ask_pictures()
+            elif a in ("back", "guide"):
+                self.guide = None
+        elif a == "guide":
+            self.open_guide()
+        elif a == "move":
+            self.open_mover()
+        elif a == "ok":
+            self.choose()
+        elif a == "eject":
+            self.eject()
+        elif a == "alt" and self.restart:
+            self.ask_restart()
+        elif a == "back":
+            self.running = False
+
+    # ------------------------------------------------------------- drawing
+    def font(self, size, bold=False):
+        """bold is the chunky title face."""
+        px = max(9, round(size * self.s))
+        if (px, bold) not in self.fonts:
+            path = next((f"{d}/DejaVuSans-Bold.ttf" for d in FONT_DIRS if os.path.exists(f"{d}/DejaVuSans-Bold.ttf")), None)
+            if bold and os.path.exists(TITLE_FONT):
+                path = TITLE_FONT
+            self.fonts[px, bold] = pygame.font.Font(path, px)
+        return self.fonts[px, bold]
+
+    def box(self, x, y, w, h):
+        s = self.s
+        return pygame.Rect(round(x * s), round(y * s), round(w * s), round(h * s))
+
+    def plate(self, color, x, y, w, h, r=12, raised=True, edge=None, border=3):
+        """A bevelled, shaded plate. Sunken when raised is False."""
+        rc = self.box(x, y, w, h)
+        key = (color, rc.size, r, raised, edge, border)
+        if key not in self.plates:
+            if len(self.plates) > 160:
+                self.plates.clear()
+            W, H = rc.size
+            b, rad = max(1, round(border * self.s)), round(r * self.s)
+            ramp = pygame.Surface((1, 4))
+            for i, k in enumerate((1.32, 1.06, .9, .7) if raised else (.62, .8, .95, 1.02)):
+                ramp.set_at((0, i), shade(color, k))
+            face = pygame.transform.smoothscale(ramp, (W, H)).convert_alpha()
+            hole = pygame.Surface((W, H), pygame.SRCALPHA)
+            pygame.draw.rect(hole, (255, 255, 255, 255), (b, b, W - 2 * b, H - 2 * b), border_radius=max(0, rad - b))
+            face.blit(hole, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            out = pygame.Surface((W, H), pygame.SRCALPHA)
+            pygame.draw.rect(out, edge or EDGE, (0, 0, W, H), border_radius=rad)
+            out.blit(face, (0, 0))
+            if raised:  # light catches the top edge
+                line = max(1, round(1.6 * self.s))
+                pygame.draw.rect(out, shade(color, 1.62), (rad, b, W - 2 * rad, line))
+            self.plates[key] = out
+        self.screen.blit(self.plates[key], rc)
+        return rc
+
+    def width(self, text, size, bold=False):
+        return self.font(size, bold).size(text)[0] / self.s
+
+    def fit(self, text, size, w, bold=False):
+        if self.width(text, size, bold) <= w:
+            return text
+        while text and self.width(text + "…", size, bold) > w:
+            text = text[:-1]
+        return text.rstrip() + "…"
+
+    def text(self, text, x, y, size=17, color=INK, bold=False, w=None, align="left", shadow=True):
+        if w and align == "left":
+            text = self.fit(text, size, w, bold)
+        font = self.font(size, bold)
+        img = font.render(text, True, color)
+        px = x * self.s - (img.get_width() / 2 if align == "center" else img.get_width() if align == "right" else 0)
+        pos = (round(px), round(y * self.s))
+        if shadow:
+            d = max(1, round(size * self.s / 13))
+            self.screen.blit(font.render(text, True, EDGE), (pos[0] + d, pos[1] + d))
+        self.screen.blit(img, pos)
+        return img.get_width() / self.s
+
+    def logo(self, text, x, y, size, w=None):
+        """Fat outlined lettering with a gradient face, standing on a thick edge."""
+        if w:
+            text = self.fit(text, size, w, True)
+        key = ("logo", text, size)
+        if key not in self.plates:
+            font = self.font(size, True)
+            tw, th = font.size(text)
+            o, deep = max(2, round(size * self.s * .085)), max(2, round(size * self.s * .13))
+            out = pygame.Surface((tw + 2 * o, th + 2 * o + deep), pygame.SRCALPHA)
+            dark, side = font.render(text, True, EDGE), font.render(text, True, (188, 40, 30))
+            for a in range(16):
+                ox, oy = o + o * math.cos(a * math.pi / 8), o + o * math.sin(a * math.pi / 8)
+                for d in (0, deep):
+                    out.blit(dark, (round(ox), round(oy) + d))
+            for d in range(deep, 0, -1):
+                out.blit(side, (o, o + d))
+            ramp = pygame.Surface((1, 3))
+            for i, c in enumerate(((255, 246, 150), (255, 206, 40), (255, 128, 20))):
+                ramp.set_at((0, i), c)
+            face = font.render(text, True, INK).convert_alpha()
+            face.blit(pygame.transform.smoothscale(ramp, (tw, th)), (0, 0), special_flags=pygame.BLEND_RGB_MIN)
+            out.blit(face, (o, o))
+            self.plates[key] = out
+        self.screen.blit(self.plates[key], (round(x * self.s), round(y * self.s)))
+
+    def wrap(self, text, size, w, bold=False):
+        lines, line = [], ""
+        for word in text.split():
+            trial = f"{line} {word}".strip()
+            if line and self.width(trial, size, bold) > w:
+                lines.append(line)
+                line = word
+            else:
+                line = trial
+        return lines + [line]
+
+    def para(self, text, x, y, w, size=15, color=MUTED, align="left", bold=False):
+        for line in self.wrap(text, size, w, bold):
+            line = self.fit(line, size, w, bold)
+            self.text(line, x + (w / 2 if align == "center" else 0), y, size, color, bold, align=align)
+            y += size * (1.28 if bold else 1.45)
+        return y
+
+    def button(self, label, x, y, w, h, action, color=BLUE, focus=False):
+        rc = self.plate(color, x, y, w, h, h / 2, edge=INK if focus else None, border=4 if focus else 3)
+        size = next((n for n in (17, 15, 13) if self.width(label, n, True) <= w - 20), 13)
+        self.text(self.fit(label, size, w - 20, True), x + w / 2, y + h / 2 - size * .65, size, INK, True, align="center")
+        self.buttons.append((rc, action))
+
+    def face(self, x, y, which):
+        """The four face buttons with one lit, so it holds for any pad's letters."""
+        for name, dx, dy in (("n", 0, -8), ("s", 0, 8), ("w", -8, 0), ("e", 8, 0)):
+            c = (round((x + dx) * self.s), round((y + dy) * self.s))
+            on = name == which
+            pygame.draw.circle(self.screen, EDGE, c, max(3, round((6.4 if on else 4.4) * self.s)))
+            pygame.draw.circle(self.screen, LIT[name] if on else (96, 96, 128), c, max(2, round((5 if on else 3.2) * self.s)))
+            if on:
+                pygame.draw.circle(self.screen, shade(LIT[name], 1.6), (c[0] - round(1.4 * self.s), c[1] - round(1.6 * self.s)), max(1, round(1.4 * self.s)))
+
+    def hints(self, items):
+        self.plate((58, 56, 82), 16, self.H - 52, self.W - 32, 42, 14)
+        x, y = 32, self.H - 31
+        need = sum((self.width(w, 11, True) + 24 if len(w) > 1 else 30) + self.width(k, 12) + self.width(n, 16, True) + 31 for w, k, n, _ in items)
+        if need > self.W - 40:                                 # short of room: leave out the keyboard's names
+            items = [(w, "", n, a) for w, _, n, a in items if n]
+        for which, key, label, action in items:
+            start = x
+            if len(which) > 1:
+                x += self.keycap(which, x, y) + 8
+            else:
+                self.face(x + 10, y, which)
+                x += 30
+            x += self.text(key, x, y - 8, 12, MUTED) + 7
+            x += self.text(label, x, y - 11, 16, INK, True) + 24
+            self.buttons.append((self.box(start, y - 20, x - start - 10, 40), lambda a=action: self.act(a)))
+
+    def keycap(self, name, x, y):
+        w = self.width(name, 11, True) + 16
+        self.plate(RED if name == "START" else (96, 96, 128), x, y - 10, w, 20, 10, border=2)
+        self.text(name, x + w / 2, y - 7, 11, INK, True, align="center", shadow=False)
+        return w
+
+    def tick(self, x, y, on, size=20):
+        """A tick box, or a plain mark when on is None."""
+        self.plate(GREEN if on else WELL, x, y, size, size, 5, raised=on, border=2)
+        if on:
+            p = [((x + size * a) * self.s, (y + size * b) * self.s) for a, b in ((.24, .52), (.43, .72), (.78, .28))]
+            pygame.draw.lines(self.screen, INK, False, p, max(2, round(size * .15 * self.s)))
+
+    def region_bar(self):
+        """Left and right change the region; the tick adds Japan-only games to the other two."""
+        w, h, y = 168, 38, 20
+        x = self.W - 24 - w
+        self.plate(PLATE, x, y, w, h, h / 2)
+        self.text(self.region or "", x + w / 2, y + 8, 17, INK, True, align="center")
+        for side, step in ((-1, -1), (1, 1)):
+            cx, cy = x + w / 2 + side * (w / 2 - 20), y + h / 2
+            self.poly([((cx + side * 7) * self.s, cy * self.s), ((cx - side * 5) * self.s, (cy - 8) * self.s),
+                       ((cx - side * 5) * self.s, (cy + 8) * self.s)], YELLOW)
+            half = self.box(x if side < 0 else x + w / 2, y, w / 2, h)
+            self.buttons.append((half, lambda step=step: self.set_region(step)))
+        if self.region != "Japan":
+            label = "Japan exclusives"
+            tw = self.width(label, 14, True)
+            cap = self.width("SELECT", 11, True) + 16
+            x -= tw + cap + 52
+            self.keycap("SELECT", x, y + h / 2)
+            self.tick(x + cap + 8, y + 9, self.extras)
+            self.text(label, x + cap + 34, y + 10, 14, INK, True)
+            self.buttons.append((self.box(x, y, tw + cap + 40, h), self.toggle_extras))
+
+    # ---- cartridges
+    def picture(self, file, w, h):
+        """One of the player's own cartridge pictures, scaled to fit w x h. None if unreadable."""
+        key = ("picture", file, round(w), round(h))
+        if key not in self.plates:
+            try:
+                img = pygame.image.load(file).convert_alpha()
+            except (pygame.error, OSError) as e:
+                tpak.log(f"picture {file}: {e}")
+                self.plates[key] = None
+                return None
+            iw, ih = img.get_size()
+            corners = [img.get_at(p) for p in ((0, 0), (iw - 1, 0), (0, ih - 1), (iw - 1, ih - 1))]
+            solid = all(c.a > 250 for c in corners)
+            if solid and all(min(c[:3]) > 235 for c in corners):   # a white backdrop: cut it away
+                pale = pygame.mask.from_threshold(img, (255, 255, 255), (26, 26, 26, 255))
+                for p in ((0, 0), (iw - 1, 0), (0, ih - 1), (iw - 1, ih - 1)):
+                    if pale.get_at(p):
+                        back = pale.connected_component(p)
+                        back.to_surface(img, setcolor=(0, 0, 0, 0), unsetcolor=None)
+                        pale.erase(back, (0, 0))
+            box = img.get_bounding_rect()
+            if box.w and box.h:
+                img = img.subsurface(box)
+                iw, ih = box.size
+            bw, bh = max(1, round(w * self.s)), max(1, round(h * self.s))
+            k = min(bw / iw, bh / ih)
+            img = pygame.transform.smoothscale(img, (max(1, round(iw * k)), max(1, round(ih * k))))
+            self.plates[key] = img
+        return self.plates[key]
+
+    def photo_cart(self, img, cx, cy, angle):
+        """A flat cartridge picture with thickness: darkened copies stacked behind the turning front."""
+        cos, sin = math.cos(angle), math.sin(angle)
+        thin = pygame.transform.smoothscale(img, (max(1, round(img.get_width() * cos)), img.get_height()))
+        side = thin.copy()
+        side.fill((74, 74, 84, 255), special_flags=pygame.BLEND_RGBA_MULT)
+        depth = img.get_height() * .17
+        spot = lambda z: thin.get_rect(center=(round(cx * self.s + z * sin), round(cy * self.s + z * .1)))
+        steps = max(2, round(abs(depth * sin) / 2))
+        for i in range(steps):
+            self.screen.blit(side, spot(depth * (i / steps - .5)))
+        self.screen.blit(thin, spot(depth / 2))
+
+    # ---- stand-ins for games without a picture: blank plastic, the game's name and nothing else
+    def shell_color(self, kind, gb):
+        """(plastic, label, see-through). Pokemon cartridges get the color in their name."""
+        if kind == "n64":
+            return (134, 134, 142), (52, 84, 190), False
+        key = gb["key"] if gb else ""
+        if "pokemon" in key or key.startswith("pm ") or "pocket monsters" in key:
+            for words, plastic, label, clear in POKEMON_SHELLS:
+                if re.search(words, key):
+                    return plastic, label, clear
+        if gb and gb["color_only"]:
+            return (150, 176, 172), (36, 130, 116), True
+        if gb and gb["color"]:
+            return (52, 52, 58), (120, 66, 170), False      # works on both machines
+        return (158, 158, 160), (70, 110, 90), False
+
+    def blank_cart(self, kind, name, w, h, gb=None):
+        """Drawn once at three times the size, then shrunk so every edge is smooth."""
+        key = ("blank", kind, name, round(w), round(h), gb["path"] if gb else "")
+        if key in self.plates:
+            return self.plates[key]
+        plastic, label, clear = self.shell_color(kind, gb)
+        W, H = round(w * self.s) * 3, round(h * self.s) * 3
+        u = H / 100
+        out = pygame.Surface((W, H), pygame.SRCALPHA)
+
+        def slab(x, y, sw, sh, r, color, lift=1.0, alpha=255):
+            """A moulded shape: light on the upper edge, dark on the lower. A negative lift is a recess."""
+            up, down = (1.5, .55) if lift > 0 else (.5, 1.35)
+            d = abs(lift) * u
+            for dx, dy, c in ((-.5, -.7, shade(color, up)), (.5, .7, shade(color, down)), (0, 0, None)):
+                rc = pygame.Rect(round(x + dx * d), round(y + dy * d), round(sw), round(sh))
+                if c and alpha == 255:
+                    pygame.draw.rect(out, c, rc, border_radius=round(r))
+                    continue
+                if c:                                          # see-through layers have to be blended on
+                    layer = pygame.Surface(rc.size, pygame.SRCALPHA)
+                    pygame.draw.rect(layer, (*c, alpha // 2), layer.get_rect(), border_radius=round(r))
+                    out.blit(layer, rc)
+                    continue
+                ramp = pygame.Surface((3, 3))                  # soft light from the upper left
+                for i in range(9):
+                    ramp.set_at((i % 3, i // 3), shade(color, 1.13 - .05 * (i % 3) - .07 * (i // 3)))
+                face = pygame.transform.smoothscale(ramp, rc.size).convert_alpha()
+                hole = pygame.Surface(rc.size, pygame.SRCALPHA)
+                pygame.draw.rect(hole, (255, 255, 255, alpha), hole.get_rect(), border_radius=round(r))
+                face.blit(hole, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+                out.blit(face, rc)
+
+        def arch(x0, x1, y0, y1, rise, r, color, lift):
+            """A moulded shape with a gently arched top and rounded corners."""
+            pts = []
+            for n in range(41):
+                t = n / 20 - 1                                 # -1 at the left end, 1 at the right
+                drop = r * (1 - math.sqrt(max(0, 1 - max(0, (abs(t) * (x1 - x0) / 2 - (x1 - x0) / 2 + r) / r) ** 2)))
+                pts.append(((x0 + x1) / 2 + t * (x1 - x0) / 2, y0 + rise * t * t + drop))
+            q = r * .45
+            pts += [(x1, y1 - q), (x1 - q * .3, y1 - q * .3), (x1 - q, y1), (x0 + q, y1), (x0 + q * .3, y1 - q * .3), (x0, y1 - q)]
+            d = lift * u
+            for dx, dy, c in ((-.5, -.8, shade(color, 1.5)), (.5, .8, shade(color, .52))):
+                pygame.draw.polygon(out, c, [(x + dx * d, y + dy * d) for x, y in pts])
+            ramp = pygame.Surface((3, 4))
+            for k in range(12):
+                ramp.set_at((k % 3, k // 3), shade(color, (1.2, 1.06, 1, .9)[k // 3] - .04 * (k % 3)))
+            face = pygame.transform.smoothscale(ramp, (W, H)).convert_alpha()
+            hole = pygame.Surface((W, H), pygame.SRCALPHA)
+            pygame.draw.polygon(hole, (255, 255, 255, 255), pts)
+            face.blit(hole, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            out.blit(face, (0, 0))
+
+        m = 1.4 * u
+        if kind == "n64":
+            arch(13 * u, W - 13 * u, 50 * u, 98 * u, 0, 5 * u, shade(plastic, .82), 1.2)         # the foot that goes in the console
+            arch(m, W - m, 3 * u, 87 * u, 13 * u, 9 * u, plastic, 1.6)                            # one wide shell
+            for side in (0, 1):
+                slab(27 * u if not side else W - 28.4 * u, 13 * u, 1.4 * u, 70 * u, .7 * u, shade(plastic, .8), -.7)   # seam
+                for k in range(4):                                                                # finger grips
+                    slab(8 * u if not side else W - 20 * u, (44 + k * 8) * u, 12 * u, 2.4 * u, 1.2 * u, shade(plastic, .86), -.6)
+            rc = pygame.Rect(round(37 * u), round(13 * u), round(W - 74 * u), round(68 * u))
+        else:
+            slab(m, m, W - 2 * m, H - 2 * m, 4.5 * u, plastic, 1.6, 226 if clear else 255)
+            if clear:                                                                          # the board shows through
+                slab(9 * u, 22 * u, W - 18 * u, 70 * u, 2 * u, (58, 112, 92), .3, 70)
+                for i in range(7):
+                    slab(W * .2 + i * W * .09, 88 * u, W * .05, 6 * u, .5 * u, (214, 178, 90), .3, 120)
+            slab(12 * u, 6.5 * u, W - 24 * u, 14 * u, 7 * u, shade(plastic, 1.05), -1)        # smooth blank plate
+            for side in (0, 1):
+                for i in range(4):
+                    slab(3.4 * u if not side else W - 7 * u, (30 + i * 4) * u, 3.6 * u, 1.6 * u, .7 * u, shade(plastic, .8), -.4)
+            rc = pygame.Rect(round(11 * u), round(27 * u), round(W - 22 * u), round(63 * u))
+        slab(rc.x - 1.8 * u, rc.y - 1.8 * u, rc.w + 3.6 * u, rc.h + 3.6 * u, 4 * u, shade(plastic, .86), -1)   # label well
+        slab(rc.x, rc.y, rc.w, rc.h, 2.6 * u, label, .25)
+        band = pygame.Surface(rc.size, pygame.SRCALPHA)                                       # two soft diagonal bands
+        for x, k in ((.1, 26), (.5, 18)):
+            pygame.draw.polygon(band, (255, 255, 255, k), [(rc.w * x, 0), (rc.w * (x + .3), 0), (rc.w * (x + .05), rc.h), (rc.w * (x - .25), rc.h)])
+        out.blit(band, rc)
+        # the name, as large as it fits
+        path = TITLE_FONT if os.path.exists(TITLE_FONT) else None
+        words = name.replace(" - ", " ").split()
+        for px in range(round(24 * u), round(5 * u), -max(1, round(u))):
+            font = pygame.font.Font(path, px)
+            lines, line = [], ""
+            for word in words:
+                trial = f"{line} {word}".strip()
+                if line and font.size(trial)[0] > rc.w * .88:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = trial
+            lines.append(line)
+            if max(font.size(x)[0] for x in lines) <= rc.w * .88 and len(lines) * px * 1.12 <= rc.h * .84:
+                break
+        y = rc.centery - len(lines) * px * 1.12 / 2
+        for line in lines:
+            x = rc.centerx - font.size(line)[0] / 2
+            out.blit(font.render(line, True, shade(label, .3)), (x + px * .07, y + px * .08))
+            out.blit(font.render(line, True, INK), (x, y))
+            y += px * 1.12
+        self.plates[key] = pygame.transform.smoothscale(out, (W // 3, H // 3))
+        return self.plates[key]
+
+    def poly(self, pts, color):
+        pts = [(round(x), round(y)) for x, y in pts]
+        pygame.gfxdraw.filled_polygon(self.screen, pts, color)
+        pygame.gfxdraw.aapolygon(self.screen, pts, color)
+
+    def cart(self, kind, name, x, y, w, h, angle, art=None, gb=None):
+        """The player's own picture of the cartridge, or a blank stand-in, turning slowly."""
+        img = self.picture(art, w, h) if art else None
+        if not img:
+            ratio = 1.5 if kind == "n64" else .88
+            img = self.blank_cart(kind, name, min(w, h * ratio), min(h, w / ratio), gb)
+        self.photo_cart(img, x + w / 2, y + h / 2, angle)
+
+    def spark(self, x, y, r, turn, color):
+        """A spinning gem: progress travelling between the two cartridges."""
+        s, c = self.s, math.cos(turn)
+        top, bottom, left, right, mid = (x * s, (y - r) * s), (x * s, (y + r) * s), ((x - r) * s, y * s), ((x + r) * s, y * s), ((x + r * c * .8) * s, y * s)
+        for a, b, k in ((top, left, 1.4), (top, right, 1.1), (bottom, left, .9), (bottom, right, .62)):
+            self.poly([a, b, mid], shade(color, k))
+
+    def draw_stage(self):
+        """The moving part of the main screen."""
+        x, y, w, h, n64, gb, gb_info, n64_art, gb_art = self.stage
+        t = time.time() - self.born
+        ch = min(h - 26, (w - 78) / 2.38)       # both keep their proportions on a narrow screen
+        gw, nw = ch * .88, ch * 1.5
+        gap = max(34, min(110, w - nw - gw - 44))
+        nx = x + (w - nw - gw - gap) / 2
+        gx, mid = nx + nw + gap, y + h / 2
+        top = mid - ch / 2
+        bob = math.sin(t * 1.7) * 3
+        if gb:
+            for i in range(3):
+                p = (t * .35 + i / 3) % 1
+                self.spark(nx + nw - 6 + (gap + 12) * p, mid - 11, 7, t * 5 + i, YELLOW)
+                self.spark(gx + 6 - (gap + 12) * p, mid + 11, 7, t * 5 + i, MINT)
+        self.cart("n64", n64, nx, top + bob, nw, ch, math.sin(t * .9) * .42, n64_art)
+        if gb:
+            self.cart("gb", gb, gx, top - bob, gw, ch, math.sin(t * .9 + 1) * .42, gb_art, gb_info)
+        else:
+            self.plate(WELL, gx, top, gw, ch, 10, raised=False)
+            self.text("Empty", gx + gw / 2, mid - 12, 19, MUTED, True, align="center")
+
+    def animate(self):
+        """Repaint only the cartridges, so this stays light on small boards."""
+        if self.still and self.stage and not (self.busy or self.dialog or self.picker or self.real or self.guide or self.mover):
+            rc = self.still[1]
+            self.screen.blit(self.still[0], rc)
+            self.screen.set_clip(rc)
+            self.draw_stage()
+            self.screen.set_clip(None)
+            pygame.display.update(rc)
+
+    def rows(self, items, sel, top, x, y, w, h, draw, on_click):
+        rh = 56
+        n = max(1, int(h // rh))
+        top = max(0, min(top, sel if sel >= 0 else top, max(0, len(items) - n)))
+        if sel >= top + n:
+            top = sel - n + 1
+        for row, i in enumerate(range(top, min(len(items), top + n))):
+            ry = y + row * rh
+            if i == sel:
+                rc = self.plate(BLUE, x, ry, w, rh - 5, 13, edge=YELLOW, border=4)
+            else:
+                rc = self.plate(PANEL, x, ry, w, rh - 5, 13)
+            draw(items[i], x + 18, ry, w - 34)
+            self.buttons.append((rc, lambda i=i: on_click(i)))
+        if len(items) > n:
+            bar = n * rh - 5
+            self.plate(WELL, x + w + 4, y, 10, bar, 5, raised=False, border=2)
+            size = max(26, bar * n / len(items))
+            self.plate(YELLOW, x + w + 4, y + (bar - size) * top / max(1, len(items) - n), 10, size, 5, border=2)
+        return top
+
+    def draw(self):
+        self.buttons, self.stage, self.still = [], None, None
+        self.screen.blit(self.backdrop, (0, 0))
+        if self.mover:
+            self.draw_mover()
+        elif self.picker:
+            self.draw_picker()
+        elif self.real:
+            self.draw_real()
+        elif self.guide:
+            self.draw_guide()
+        else:
+            self.draw_home()
+        if self.toast:  # takes the place of the hints for a moment
+            self.plate(GREEN, 16, self.H - 52, self.W - 32, 42, 14, edge=INK)
+            self.text(self.fit(self.toast, 17, self.W - 70, True), self.W / 2, self.H - 42, 17, INK, True, align="center")
+        if self.busy or self.dialog:
+            veil = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+            veil.fill((10, 6, 34, 176))
+            self.screen.blit(veil, (0, 0))
+            self.buttons = []
+        if self.busy:
+            w = self.width(self.busy, 24, True) + 70
+            self.plate(PLATE, (self.W - w) / 2, self.H / 2 - 38, w, 76, 20, edge=YELLOW, border=4)
+            self.text(self.busy, self.W / 2, self.H / 2 - 17, 24, INK, True, align="center")
+            if self.cancel:
+                self.face(self.W / 2 - 52, self.H / 2 + 62, "s")
+                self.text("Esc  Stop", self.W / 2 - 32, self.H / 2 + 52, 15, INK)
+        elif self.dialog:
+            self.draw_dialog()
+        pygame.display.flip()
+
+    def draw_home(self):
+        self.logo("TPak2Game", 22, 10, 38 if self.W > 800 else 32)
+        if self.region:
+            self.region_bar()
+        y = 76
+        if self.restart:
+            rc = self.plate(PLATE, 24, y, self.W - 48, 42, 14)
+            self.text("Restart the game menu to swap cartridges from Advanced Game Options.", 44, y + 10, 17, INK, True, w=self.W - 90)
+            self.buttons.append((rc, self.ask_restart))
+            y += 50
+        if not self.n64:
+            if not self.busy:
+                self.plate(PANEL, self.W / 2 - 310, y + 70, 620, 190, 20)
+                title, text = "No Transfer Pak games found", ("Add a game such as Pokémon Stadium, Mario Golf, Mario Tennis or Perfect Dark "
+                                                              "to roms/n64, then open this again. The guide lists them all.")
+                if self.library:
+                    title = f"No games from {self.region}"
+                    text = "You have Transfer Pak games from another region. Press left or right to change the region."
+                self.text(title, self.W / 2, y + 98, 25, YELLOW, True, align="center")
+                self.para(text, self.W / 2 - 260, y + 148, 520, 16, INK, "center")
+            self.hints([("START", "G", "Guide", "guide"), ("s", "Esc", "Close", "back")])
+            return
+        lw = (self.W - 48) * .4
+        links = self.state["links"]
+
+        def row(g, x, y, w):
+            link = links.get(g["path"])
+            self.text(g["name"], x, y + 7, 17, INK, True, w=w)
+            if link:
+                sub, color = tpak.nice(link["gb"]), MINT
+            elif g["readable"] and not g["rule"]:
+                sub, color = "Version not supported", ORANGE
+            else:
+                sub, color = ("Empty, zipped" if g["archive"] else "Empty"), MUTED
+            self.text(sub, x, y + 29, 12, color, w=w)
+
+        self.top = self.rows(self.n64, self.sel, self.top, 24, y, lw, self.H - y - 58, row, self.click_game)
+        self.draw_detail(24 + lw + 22, y, self.W - lw - 70, self.H - y - 63)
+        g = self.game()
+        hints = [("e", "Enter", "Choose", "ok")]
+        if g["path"] in links:
+            hints.append(("n", "Del", "Eject", "eject"))
+        if self.restart:
+            hints.append(("w", "R", "Restart", "alt"))
+        hints += [("START", "G", "Guide", "guide"), ("L1", "M", "Move Pokémon" if self.W > 900 else "Move", "move")]
+        self.hints(hints + [("s", "Esc", "Close", "back")])
+
+    def draw_mover(self):
+        m = self.mover
+        self.logo("Move Pokémon", 22, 10, 38 if self.W > 800 else 32)
+        w = (self.W - 48 - 40) / 2
+        for i in (0, 1):
+            x, on = 24 + i * (w + 26), i == m["side"]
+            side, game, mons = self.mover_side(i)
+            rc = self.plate(PLATE if on else PANEL, x, 72, w, 62, 16, edge=YELLOW if on else None, border=4 if on else 3)
+            self.buttons.append((rc, lambda i=i: m.update(side=i)))
+            self.text(game["name"], x + 18, 79, 18, INK, True, w=w - 36)
+            room = 6 if side["place"] == "Party" else 20
+            self.text(f"{side['place']}: {len(mons)} of {room}", x + 18, 106, 14, YELLOW, w=w - 36)
+            if not mons:
+                self.text("Empty", x + w / 2, 170, 19, MUTED, True, align="center")
+
+            def row(mon, x, y, w):
+                self.text(mon.name, x, y + 7, 17, INK, True, w=w - 60)
+                self.text(f"Lv {mon.level}" if not mon.egg else "", x + w, y + 9, 14, YELLOW, True, align="right")
+                self.text("" if mon.egg else f"{mon.kind}, from {pokesave.decode(mon.trainer)}", x, y + 29, 12, MUTED, w=w)
+
+            def click(n, i=i, side=side):
+                if m["side"] == i and side["sel"] == n:
+                    self.ask_move()
+                else:
+                    m["side"] = i
+                    side["sel"] = n
+
+            side["top"] = self.rows(mons, side["sel"] if on else -1, side["top"], x, 142, w - 12, self.H - 200, row, click)
+        self.hints([("e", "Enter", "Move", "ok"), ("n", "P", "Other game", "eject"), ("L1", "PgUp", "", "pgup"), ("R1", "PgDn", "Next box", "pgdn"),
+                    ("s", "Esc", "Back", "back")])
+
+    def draw_detail(self, x, y, w, h):
+        g = self.game()
+        link = self.state["links"].get(g["path"])
+        self.plate(PANEL, x, y, w, h, 20)
+        sh = max(110, min(214, h - 212, (w - 80) / 1.98 + 26))
+        gb = next((b for b in self.gb if link and b["path"] == link["gb"]), None)
+        self.stage = (x + 10, y + 12, w - 20, sh, g["name"], tpak.nice(link["gb"]) if link else None, gb,
+                      tpak.find_art(self.art, g["path"]), tpak.find_art(self.art, link["gb"]) if link else None)
+        rc = self.box(x + 10, y + 12, w - 20, sh)
+        self.still = (self.screen.subsurface(rc).copy(), rc)
+        self.draw_stage()
+        tx, tw, ty = x + 24, w - 48, y + sh + 20
+        if link:
+            try:
+                ok, line = tpak.status(g["path"], link)
+            except OSError:
+                ok, line = False, "The save could not be read."
+            ty = self.para(line, tx, ty, tw, 19, MINT if ok else ORANGE, bold=True) + 5
+            save = Path(link["save"])
+            if link["ram"] and save.exists():
+                when = time.strftime("%d %b %Y, %H:%M", time.localtime(save.stat().st_mtime))
+                ty = self.para(f"Last changed {when}", tx, ty, tw, 13)
+            n = len(tpak.loaded_carts(link))
+            if n > 1 and ty < y + h - 92:
+                ty = self.para(f"{n} cartridges loaded. Swap them in this game's Advanced Game Options.", tx, ty, tw, 13, INK)
+            if ty < y + h - 112:
+                self.para("Play either game from its usual menu. The cartridge is in player 1's controller.", tx, ty + 2, tw, 13)
+        elif g["readable"] and not g["rule"]:
+            self.para("The N64 emulator doesn't recognise this version, so its Transfer Pak won't switch on.", tx, ty, tw, 15, ORANGE)
+        else:
+            self.para("Choose a Game Boy game to put in this game's Transfer Pak. Both will use the same save.", tx, ty, tw, 15, INK)
+        by, bw = y + h - 60, (tw - 12) / 2
+        if link:
+            self.button("Change cartridge" if bw > 180 else "Change", tx, by, bw, 46, self.choose)
+            self.button("Eject", tx + 12 + bw, by, bw, 46, self.eject, RED)
+        else:
+            self.button("Choose cartridge", tx, by, tw, 46, self.choose)
+
+    def draw_picker(self):
+        p = self.picker
+        g = p["game"]
+        self.logo(f'Cartridge for {g["name"]}', 22, 8, 31, self.W - 60)
+        sub = p["note"] if self.gb else "No games found in roms/gb or roms/gbc"
+        self.text(sub, 28, 60, 15, INK, w=self.W - 56)
+
+        link = self.state["links"].get(g["path"])
+
+        def row(x, px, y, w):
+            if x is REAL:
+                self.text("Real cartridge", px, y + 7, 17, YELLOW, True, w=w)
+                self.text("Read it, write to it or play live. Needs a raphnet adapter.", px, y + 29, 12, INK, w=w)
+                return
+            if link:
+                self.tick(px, y + 14, x["path"] in link.get("loaded", ()), 23)
+                px, w = px + 38, w - 38
+            tag = "Game Boy Color" if x["system"] == "gbc" else "Game Boy"
+            tw = self.width(tag, 13, True) + 24
+            self.plate((112, 62, 190) if x["system"] == "gbc" else (120, 122, 134), px + w - tw, y + 12, tw, 27, 13, border=2)
+            self.text(tag, px + w - tw / 2, y + 17, 13, INK, True, align="center")
+            self.text(x["name"], px, y + 7, 17, INK, True, w=w - tw - 20)
+            if link and x["path"] == link["gb"]:
+                sub, color = "In the pak now", YELLOW
+            elif not tpak.same_region(g["region"], x):
+                sub, color = "Different region: probably won't be accepted", ORANGE
+            elif x["ram"] == 0:
+                sub, color = "No save on this cartridge", MUTED
+            elif tpak.save_file(x["path"], x["system"]).exists():
+                sub, color = "Has a save", MINT
+            else:
+                sub, color = "No save yet", MUTED
+            self.text(sub, px, y + 29, 12, color, w=w - tw - 20)
+
+        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 90, self.W - 64, self.H - 148, row, self.click_pick)
+        real = p["items"][p["sel"]] is REAL
+        hints = [("e", "Enter", "Open" if real else "Plug in", "ok")]
+        if link and not real:
+            on = p["items"][p["sel"]]["path"] in link.get("loaded", ())
+            hints.append(("n", "Del", "Unload" if on else "Load", "eject"))
+        if p["right"]:
+            hints.append(("w", "A", "Show matching" if p["all"] else "Show all", "alt"))
+        self.hints(hints + [("s", "Esc", "Back", "back")])
+
+    def draw_real(self):
+        p, info = self.real, self.real["info"]
+        self.logo("Real Cartridge", 22, 10, 38 if self.W > 800 else 32)
+        y, lw = 76, (self.W - 48) * .4
+
+        def row(item, x, y, w):
+            self.text(item[0], x, y + 7, 17, INK, True, w=w)
+            self.text(item[1], x, y + 29, 12, MUTED, w=w)
+
+        def click(i):
+            if i == p["sel"]:
+                p["items"][i][2]()
+            else:
+                p["sel"] = i
+
+        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, y, lw, self.H - y - 58, row, click)
+        x, w, h = 24 + lw + 22, self.W - lw - 70, self.H - y - 63
+        self.plate(PANEL, x, y, w, h, 20)
+        tx, tw = x + 22, w - 44
+        if info:
+            rom = info["rom"]
+            ty = self.para(info["title"], tx, y + 18, tw, 25, YELLOW, bold=True) + 4
+            ty = self.para(f"This is your {tpak.nice(rom[0])}." if rom else "This computer doesn't have this game yet.", tx, ty, tw, 17,
+                           MINT if rom else ORANGE, bold=True) + 8
+            if not info["ram"]:
+                ty = self.para("This cartridge doesn't keep a save, so there is nothing to copy.", tx, ty, tw, 15, INK) + 8
+            ty = self.para("The controller stops working while the cartridge is being read or written. That's normal.", tx, ty, tw, 14, INK) + 8
+            if info["ram"]:
+                ty = self.para("The first time, try a cartridge whose save you can afford to lose.", tx, ty, tw, 14, ORANGE) + 8
+            firmware = f", firmware {info['firmware']}" if info["firmware"] else ""
+            self.para(info["adapter"] + firmware, tx, ty, tw, 12)
+        elif p["problem"]:
+            ty = self.para(p["problem"], tx, y + 18, tw, 19, ORANGE, bold=True) + 8
+            ty = self.para("You need one of these adapters, an N64 controller and a Transfer Pak:", tx, ty, tw, 14, INK) + 6
+            for name in realpak.ADAPTERS:
+                self.plate(YELLOW, tx + 2, ty + 5, 9, 9, 4, border=1)
+                ty = self.para(name, tx + 22, ty, tw - 22, 15, INK, bold=True) + 5
+            ty = self.para(realpak.SHOP, tx, ty + 7, tw, 22, YELLOW, bold=True) + 4
+            self.para("Older raphnet models and other brands can't reach the pak.", tx, ty, tw, 13)
+        self.hints([("e", "Enter", "Choose", "ok"), ("s", "Esc", "Back", "back")])
+
+    def draw_guide(self):
+        p = self.guide
+        self.logo("Game Guide", 22, 10, 38 if self.W > 800 else 32)
+        self.region_bar()
+        y, lw = 76, (self.W - 48) * .44
+
+        def row(g, x, y, w):
+            self.text(g["name"], x, y + 7, 17, INK, True, w=w - 26)
+            self.tick(x + w - 16, y + 15, g["ready"])
+            if g["ready"]:
+                sub, color = "You have both games", MINT
+            elif g["own"]:
+                sub, color = "You need a Game Boy game", ORANGE
+            elif any(have for _, have in g["carts"]):
+                sub, color = "You need the N64 game", ORANGE
+            else:
+                sub, color = "Japan only" if g["exclusive"] and self.region != "Japan" else "Not in your library", MUTED
+            self.text(sub, x, y + 29, 12, color, w=w - 26)
+
+        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, y, lw, self.H - y - 58, row, lambda i: p.update(sel=i))
+        g = p["items"][p["sel"]]
+        x, w, h = 24 + lw + 26, self.W - lw - 74, self.H - y - 63
+        self.plate(PANEL, x, y, w, h, 20)
+        tx, tw = x + 22, w - 44
+        ty = self.para(g["name"], tx, y + 16, tw, 21, YELLOW, bold=True) + 4
+        ty = self.para(g["does"], tx, ty, tw, 13.5, INK) + 10
+        self.text("Works with", tx, ty, 15, INK, True)
+        ty += 25
+        two = len(g["carts"]) > 4
+        for i, (name, have) in enumerate(g["carts"]):
+            col = i % 2 if two else 0
+            cw = tw / 2 if two else tw
+            cx, cy = tx + col * cw, ty + (i // 2 if two else i) * 28
+            self.tick(cx, cy, have, 19)
+            self.text(name.replace("Pocket Monsters ", "PM ").replace("Pokémon ", "") if two else name, cx + 28, cy + 1, 13.5, INK if have else MUTED, w=cw - 34)
+        hints = [("e", "Enter", "Go to game", "ok")] if g["own"] else []
+        hints.append(("n", "P", "Get pictures", "eject"))
+        self.hints(hints + [("s", "Esc", "Back", "back")])
+
+    def draw_dialog(self):
+        d = self.dialog
+        w = min(620, self.W - 50)
+        body = self.wrap(d["text"], 15, w - 64)
+        h = 84 + len(body) * 21.8 + 84
+        x, y = (self.W - w) / 2, (self.H - h) / 2
+        self.plate(PLATE, x, y, w, h, 22, edge=YELLOW, border=4)
+        self.text(d["title"], x + 32, y + 24, 25, YELLOW, True, w=w - 64)
+        self.para(d["text"], x + 32, y + 66, w - 64, 15, INK)
+        n = len(d["options"])
+        bw = (w - 64 - 14 * (n - 1)) / n
+
+        def press(i):
+            d["sel"] = i
+            self.act("ok")
+        for i, (label, _) in enumerate(d["options"]):
+            self.button(label, x + 32 + i * (bw + 14), y + h - 70, bw, 46, lambda i=i: press(i),
+                        GREEN if i == 0 else (108, 108, 128), i == d["sel"])
+
+    # ------------------------------------------------------------- mouse helpers
+    def click_game(self, i):
+        self.choose() if i == self.sel else setattr(self, "sel", i)
+
+    def click_pick(self, i):
+        if i == self.picker["sel"]:
+            self.pick()
+        else:
+            self.picker["sel"] = i
+
+    def click(self, pos):
+        self.dirty = True
+        for rc, action in reversed(self.buttons):
+            if rc.collidepoint(pos):
+                action()
+                return
+
+
+class Pads:
+    """Gamepads through SDL's mapping database, by position rather than letter."""
+    BUTTONS = {0: "back", 1: "ok", 2: "alt", 3: "eject", 9: "l1", 10: "pgdn", 11: "up", 12: "down", 13: "left", 14: "right",
+               4: "japan", 6: "guide"}
+    PLAIN = {0: "back", 1: "ok", 2: "alt", 3: "eject", 4: "l1", 5: "pgdn", 6: "japan", 7: "guide"}
+
+    def __init__(self):
+        from pygame._sdl2 import controller
+        self.lib, self.open = controller, {}
+        controller.init()
+        pygame.joystick.init()
+        self.held, self.next = None, 0
+        self.axes = {}
+
+    def add(self, index):
+        try:
+            js = pygame.joystick.Joystick(index)
+            mapped = self.lib.is_controller(index)
+            pad = self.lib.Controller(index) if mapped else js
+            self.open[js.get_instance_id()] = (pad, mapped)
+        except pygame.error as e:
+            tpak.log(f"pad {index}: {e}")
+
+    def mapped(self, e):
+        return self.open.get(e.instance_id, (None, False))[1]
+
+    def handle(self, e):
+        if e.type == pygame.JOYDEVICEADDED:
+            self.add(e.device_index)
+        elif e.type == pygame.JOYDEVICEREMOVED:
+            self.open.pop(e.instance_id, None)
+            self.held = None
+        elif e.type == pygame.CONTROLLERBUTTONDOWN:
+            return self.press(self.BUTTONS.get(e.button))
+        elif e.type == pygame.CONTROLLERBUTTONUP:
+            self.held = None
+        elif e.type == pygame.JOYBUTTONDOWN and not self.mapped(e):
+            return self.PLAIN.get(e.button)
+        elif e.type == pygame.JOYHATMOTION and not self.mapped(e):
+            return self.press({(0, 1): "up", (0, -1): "down", (-1, 0): "left", (1, 0): "right"}.get(e.value))
+        elif e.type == pygame.JOYAXISMOTION and e.axis in (0, 1):
+            old = self.axes.get((e.instance_id, e.axis), 0)
+            new = 0 if abs(e.value) < .4 else old if abs(e.value) < .6 else (1 if e.value > 0 else -1)
+            self.axes[e.instance_id, e.axis] = new
+            if new != old:
+                return self.press({(0, -1): "left", (0, 1): "right", (1, -1): "up", (1, 1): "down"}.get((e.axis, new)))
+        return None
+
+    def press(self, action):
+        self.held = action if action in ("up", "down", "pgdn") else None
+        self.next = time.time() + .4
+        return action
+
+    def repeat(self):
+        if self.held and time.time() >= self.next:
+            self.next = time.time() + .09
+            return self.held
+        return None
+
+
+KEYS = {
+    pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left", pygame.K_RIGHT: "right",
+    pygame.K_PAGEUP: "pgup", pygame.K_PAGEDOWN: "pgdn", pygame.K_RETURN: "ok", pygame.K_KP_ENTER: "ok",
+    pygame.K_SPACE: "ok", pygame.K_ESCAPE: "back", pygame.K_BACKSPACE: "back", pygame.K_DELETE: "eject",
+    pygame.K_a: "alt", pygame.K_r: "alt", pygame.K_g: "guide", pygame.K_p: "eject", pygame.K_j: "japan", pygame.K_m: "move",
+}
+
+
+def main():
+    pygame.display.init()
+    pygame.font.init()
+    pygame.display.set_caption("TPak2Game")
+    size = re.fullmatch(r"(\d+)x(\d+)", os.environ.get("TPAK_WINDOW", ""))
+    screen = pygame.display.set_mode(tuple(map(int, size.groups())) if size else (0, 0), 0 if size else pygame.FULLSCREEN)
+    try:
+        pygame.display.set_icon(pygame.image.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")))
+    except (pygame.error, OSError) as e:
+        tpak.log(f"icon: {e}")
+    pygame.mouse.set_visible(True)
+    pygame.key.set_repeat(400, 90)
+    try:
+        pads = Pads()
+    except (ImportError, pygame.error) as e:
+        tpak.log(f"no gamepad support: {e}")
+        pads = None
+    app, clock = App(screen), pygame.time.Clock()
+    while app.running:
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                app.running = False
+            elif e.type == pygame.KEYDOWN and e.key in KEYS and (e.key != pygame.K_p or app.guide or app.mover):
+                app.act(KEYS[e.key])
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                app.click(e.pos)
+            elif e.type == pygame.MOUSEWHEEL:
+                app.act("up" if e.y > 0 else "down")
+            elif e.type in (pygame.WINDOWEXPOSED, pygame.WINDOWFOCUSGAINED):
+                app.dirty = True
+            elif pads and (a := pads.handle(e)):
+                app.act(a)
+        if pads and (a := pads.repeat()):
+            app.act(a)
+        if app.result:
+            app.finish_job()
+        if app.toast and time.time() > app.toast_until:
+            app.toast, app.dirty = None, True
+        if app.dirty:
+            app.dirty = False
+            app.draw()
+        else:
+            app.animate()
+        clock.tick(30)
+    pygame.quit()
+    if tpak.load_state().get("reload"):
+        App.after_closing(f"python3 '{tpak.__file__}' reload")
+
+
+if __name__ == "__main__":
+    main()

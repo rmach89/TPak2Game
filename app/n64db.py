@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""N64 ROMs whose Transfer Pak works in Mupen64Plus-Next, by header CRC.
+
+Generated from the core's own mupen64plus.ini: the core ignores the pak for
+any ROM that is not in that file. The value is a rule name in tpak.GB_RULES.
+"""
+
+RULE_CRCS = {
+    'stadium0': (
+        '665E8259D098BD1D', '58FBD28FFEB595F0', '76AF28D864A07F55',
+    ),
+    'any': (
+        '170D49738FA23F51', '37B521133A77A655', 'F468118CE32EE44E',
+    ),
+    'bdaman': (
+        'F4646B69C5751095',
+    ),
+    'beast': (
+        '91691C3DF4AC5B4D',
+    ),
+    'camera': (
+        '3A3EB7FB0DDD515C', '4CBC3B56FDB69B1C', '73C0403DE821D951',
+        'DD16F47CA8B748C7',
+    ),
+    'choro': (
+        '26CD0F5453EBEFE0',
+    ),
+    'densha': (
+        '68D128AE67D60F21',
+    ),
+    'gen1': (
+        '058381EF6A36FEC6', '1A122D43C17DAF0F', '3FC42B3ECED602E6',
+        '42011E1BE3552DB5', '4C1150089F124960',
+        '637758865FB80E7B',
+        '7E3D8157D9BF4D91', '8407727557315B9C', '84EBE70F352C5E3F',
+        '90F5D9B39D0EDCF0', '91C9E05DAD3AAFB9', '9C8FB2FA9B84A09B',
+        '9DFE20E918894032', 'A23553A342BF2D39', 'A53FA82DDAE2C15D',
+        'B6E549CEDC8134C0', 'D7F735531347659F', 'FE667A120D2195AD',
+    ),
+    'gen12': (
+        '03571182892FD06D', '2952369CB6E4C3A8', '439B7E7EC1A1495D',
+        'AC5AA5C7A9B0CDC3', 'D0A1FC5B2FB8074B', 'EE4FD7C29CF1D938',
+        'EFCEAF0022094848',
+    ),
+    'golf': (
+        '1D82BE217EF19C9A', '26647A178D3980C3', '62E957D07FC15A5D',
+        '664BA3D4678A80B7', '734F816BC6A6EB67', '84CDFB729CA8D544',
+        'A19FA3D0E06B2D11', 'B771E0A97B4A96E6', 'D48944D1B0D93A0E',
+        'E876170226AD5DBE',
+    ),
+    'mickey': (
+        '38112EC7E91410C3', 'DED0DD9AE78225A7', 'FA8C4571BBE7F9C0',
+    ),
+    'nushi2': (
+        '24081000AD880000', '49D83BB920CC4064', '9ADD5DE5451F0A65',
+        'C5F1DE795D4BEB6E', 'D83BB920CC406416',
+    ),
+    'nushi4': (
+        '5B9A96184B86828E', '5B9B16181B43C649',
+    ),
+    'pawa1': (
+        '3C084040081B060C', '438E60263BA24E07', 'B75E20B7B3FEFDFD',
+    ),
+    'pawa2': (
+        '0AC244D11F0EC605', '4264DF23BE28BDF7',
+    ),
+    'pd': (
+        '2CE75AEFE16825BC', '41F2B98FB458B466', '652642177FB64F7F',
+        '96747EB4104BB243', 'BE0052C32CA8CFB2', 'DDF460CC3CA634C0',
+        'E4B08007A602FF33', 'E8B3F63DE5A997B1', 'F9864452890A5EA3',
+        'FB453D58AD565422', 'FDF95D15618546CA',
+    ),
+    'puyo': (
+        '4B4672B92DBE5DE7',
+    ),
+    'robopon': (
+        '272B690FAD0A7A77', '7F564549ED60C5E6',
+    ),
+    'srt': (
+        '1649D810F73AD6D2', 'AF981AB7AA1A0A7A',
+    ),
+    'tennis': (
+        '3A3FA5199595CD82', '3A6C42B51ACADA1B', '5001CF4FF30CB3BD',
+        '839F3AD5406D15FA', 'BC47A8BF5529DE0F',
+    ),
+}
+
+N64_CRC = {crc: rule for rule, crcs in RULE_CRCS.items() for crc in crcs}

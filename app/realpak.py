@@ -1,0 +1,437 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Real cartridges: reads and writes a Game Boy cartridge in a real Transfer Pak.
+
+Needs an N64 controller on a third-generation raphnet adapter. Those take raw controller
+commands as 63-byte USB feature reports, which Linux offers as /dev/hidraw*. Nothing here
+knows about the rest of the app.
+"""
+import contextlib
+import fcntl
+import glob
+import hashlib
+import os
+import re
+import time
+
+ADAPTERS = ("Dual N64 controller to USB adapter", "N64 to USB adapter V3", "N64/GameCube to USB adapter V3")
+SHOP = "www.raphnet-tech.com"
+
+VENDOR = "289B"
+# USB product number: which of its interfaces takes commands
+PRODUCTS = {
+    **dict.fromkeys((0x17, 0x1D, *range(0x20, 0x23), *range(0x30, 0x3B), *range(0x60, 0x63), 0x66, 0x67,
+                     *range(0x90, 0x93), 0x96, 0x97, 0x99), 1),
+    **dict.fromkeys((*range(0x3B, 0x3E), 0x63, 0x64, 0x65, 0x68, 0x93, 0x94, 0x95, 0x98), 2),
+}
+OLD_PRODUCTS = {0x01, 0x04, 0x0B, 0x0C, 0x0D, 0x0F}      # first and second generation: no raw commands
+SYS, DEV = "/sys/class/hidraw", "/dev"
+
+RAW, SUSPEND, VERSION = 0x80, 0x03, 0x04                 # adapter requests
+POWER, BANK, ACCESS, WINDOW = 0x8000, 0xA000, 0xB000, 0xC000   # Transfer Pak addresses
+RAM_SIZES = {1: 0x800, 2: 0x2000, 3: 0x8000, 4: 0x20000, 5: 0x10000}
+BATTERY = {0x03, 0x06, 0x09, 0x0F, 0x10, 0x13, 0x1B, 0x1E, 0xFC}
+CHIPS = {
+    **dict.fromkeys((0x00, 0x08, 0x09), "none"), **dict.fromkeys((0x01, 0x02, 0x03), "mbc1"), **dict.fromkeys((0x05, 0x06), "mbc2"),
+    **dict.fromkeys(range(0x0F, 0x14), "mbc3"), **dict.fromkeys(range(0x19, 0x1F), "mbc5"), 0xFC: "camera",
+}
+
+
+class PakError(Exception):
+    """A problem to show to the player, in plain words."""
+
+
+class NotReady(PakError):
+    """Nothing to talk to: the adapter, controller, pak or cartridge isn't there."""
+
+
+class Changed(PakError):
+    """The cartridge holds a save that this computer hasn't seen."""
+
+
+class Damaged(PakError):
+    """Writing failed and the old save couldn't be put back either."""
+
+
+# ---------------------------------------------------------------- the adapter
+def adapters():
+    """([(device, name, report length)], whether an old raphnet adapter is plugged in)"""
+    found, old = [], False
+    for node in sorted(glob.glob(SYS + "/hidraw*"), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0)):
+        try:
+            info = open(node + "/device/uevent", encoding="utf-8", errors="replace").read()
+            hid = re.search(r"HID_ID=\w+:0*([0-9A-F]+):0*([0-9A-F]+)", info, re.I)
+            if not hid or hid[1].upper() != VENDOR:
+                continue
+            product = int(hid[2], 16)
+            old |= product in OLD_PRODUCTS
+            interface = int(open(os.path.realpath(node + "/device") + "/../bInterfaceNumber").read(), 16)
+            if PRODUCTS.get(product) != interface:
+                continue
+            name = re.search(r"HID_NAME=(.*)", info)
+            size = report_size(open(node + "/device/report_descriptor", "rb").read())
+        except (OSError, ValueError):
+            continue
+        if size:
+            found.append((f"{DEV}/{os.path.basename(node)}", name[1].strip() if name else "raphnet adapter", size))
+    return found, old
+
+
+def report_size(descriptor):
+    """Bytes in the feature report, from the HID report descriptor (63, or 40 on early firmware)."""
+    i = count = 0
+    while i < len(descriptor):
+        tag, size = descriptor[i] & 0xFC, (0, 1, 2, 4)[descriptor[i] & 3]
+        if tag == 0x94:
+            count = int.from_bytes(descriptor[i + 1:i + 1 + size], "little")
+        elif tag == 0xB0:
+            return count
+        i += 1 + size
+    return 0
+
+
+class Adapter:
+    """One command goes out as a feature report; the answer is fetched until it's there."""
+
+    def __init__(self, device, name, size):
+        self.name, self.size = name, size
+        self.fd = os.open(device, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self.fd)
+            raise PakError("The adapter is already busy with a cartridge. Wait a moment and try again.") from None
+
+    def close(self):
+        os.close(self.fd)
+
+    def feature(self, number, data):
+        return fcntl.ioctl(self.fd, 3 << 30 | len(data) << 16 | ord("H") << 8 | number, data, True)
+
+    def ask(self, command):
+        try:
+            return self._ask(command)
+        except OSError as e:
+            raise PakError("The adapter stopped answering. Unplug it, plug it in again, and try once more.") from e
+
+    def _ask(self, command):
+        for last in (False, True):
+            try:
+                self.feature(6, bytearray(b"\0" + bytes(command).ljust(self.size, b"\0")))
+                break
+            except OSError:
+                if last:
+                    raise
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            answer = bytearray(self.size + 1)
+            n = self.feature(7, answer)
+            if n > 1 and answer[1] == command[0]:
+                return bytes(answer[1:n])
+        raise OSError("the adapter didn't answer")
+
+    def version(self):
+        return self.ask([VERSION])[1:].split(b"\0")[0].decode("ascii", "replace")
+
+    def raw(self, port, data):
+        """Send bytes to a controller. Returns its answer, empty when there is none."""
+        answer = self.ask(bytes([RAW, port, len(data)]) + bytes(data))
+        return answer[3:3 + answer[2]] if len(answer) > 3 and answer[1] == port else b""
+
+
+# ---------------------------------------------------------------- the Transfer Pak
+def _crc_table():
+    table = []
+    for c in range(256):
+        for _ in range(8):
+            c = (c << 1 ^ (0x85 if c & 0x80 else 0)) & 0xFF
+        table.append(c)
+    return table
+
+
+CRC = _crc_table()
+ADDRESS_BITS = {15: 0x01, 14: 0x1A, 13: 0x0D, 12: 0x1C, 11: 0x0E, 10: 0x07, 9: 0x19, 8: 0x16, 7: 0x0B, 6: 0x1F, 5: 0x15}
+
+
+def data_crc(data):
+    c = 0
+    for b in data:
+        c = CRC[c ^ b]
+    return c
+
+
+def with_crc(address):
+    c = 0
+    for bit, value in ADDRESS_BITS.items():
+        if address >> bit & 1:
+            c ^= value
+    return address & 0xFFE0 | c
+
+
+GONE = "The cartridge stopped answering. Check that the Transfer Pak and the cartridge are pushed in all the way."
+
+
+class Cartridge:
+    """The Game Boy cartridge in one controller's Transfer Pak. Every 32-byte block is checksummed."""
+
+    def __init__(self, adapter, port):
+        self.adapter, self.port, self.bank = adapter, port, None
+        self.header = None
+
+    def read_block(self, address):
+        a = with_crc(address)
+        for _ in range(4):
+            answer = self.adapter.raw(self.port, (2, a >> 8, a & 0xFF))
+            if len(answer) == 33 and data_crc(answer[:32]) == answer[32]:
+                return answer[:32]
+        raise PakError(GONE)
+
+    def write_block(self, address, data):
+        a, crc = with_crc(address), data_crc(data)
+        for _ in range(4):
+            if self.adapter.raw(self.port, bytes((3, a >> 8, a & 0xFF)) + data) == bytes([crc]):
+                return
+        raise PakError(GONE)
+
+    def power(self):
+        """Switch the pak on. False when the accessory in the controller isn't a Transfer Pak."""
+        self.write_block(POWER, b"\xFE" * 32)
+        if self.read_block(POWER)[0]:
+            return False
+        self.write_block(POWER, b"\x84" * 32)
+        if self.read_block(POWER) != b"\x84" * 32:
+            return False
+        self.write_block(ACCESS, b"\1" * 32)
+        for _ in range(40):                              # the cartridge comes out of reset
+            state = self.read_block(ACCESS)[0]
+            if state & 0x40:
+                raise NotReady("The Transfer Pak is there, but it has no cartridge in it.")
+            if state & 1 and not state & 4:
+                break
+            time.sleep(.02)
+        return True
+
+    def off(self):
+        for address, value in ((ACCESS, 0), (POWER, 0xFE)):
+            with contextlib.suppress(PakError):
+                self.write_block(address, bytes([value]) * 32)
+
+    # ---- the Game Boy side
+    def _select(self, address):
+        if self.bank != address >> 14:
+            self.bank = None
+            self.write_block(BANK, bytes([address >> 14]) * 32)
+            self.bank = address >> 14
+        return WINDOW + (address & 0x3FFF)
+
+    def read(self, address, size, step=None):
+        out = bytearray()
+        for a in range(address, address + size, 32):
+            out += self.read_block(self._select(a))
+            if step:
+                step(32)
+        return bytes(out)
+
+    def write(self, address, data):
+        self.write_block(self._select(address), data)
+
+    def set(self, address, value):
+        """Write to one of the cartridge chip's own switches."""
+        self.write(address, bytes([value]) * 32)
+
+    def identify(self):
+        """Read the header, twice, and make sure it's a cartridge this can handle."""
+        first, again = self.read(0x100, 0x60), self.read(0x100, 0x60)
+        h = first[0x34:0x50]
+        if first != again or (-sum(h[:0x19]) - 25) & 0xFF != h[0x19]:
+            raise NotReady("The cartridge can't be read cleanly. Take it out, clean its contacts, and push it in all the way.")
+        self.header = h
+        self.id = hashlib.sha1(h).hexdigest()[:12]
+        self.title = h[:15].split(b"\0")[0].decode("ascii", "replace").strip()
+        self.color, self.japan = h[0x0F] in (0x80, 0xC0), h[0x16] == 0
+        if self.color and len(self.title) == 15:         # newer cartridges end the title with a product code
+            self.title = self.title[:11].strip()
+        kind = h[0x13]
+        self.chip = CHIPS.get(kind)
+        self.rom_size = 0x8000 << h[0x14] if h[0x14] <= 8 else 0
+        self.ram = 0 if kind not in BATTERY else 0x200 if self.chip == "mbc2" else 0x20000 if self.chip == "camera" else RAM_SIZES.get(h[0x15], 0)
+        return self
+
+    def supported(self):
+        if not self.chip or not self.rom_size:
+            raise PakError("This cartridge has a special chip that the app can't handle.")
+
+    @contextlib.contextmanager
+    def save_memory(self):
+        """Unlock the save memory, and always lock it again."""
+        self.supported()
+        if not self.ram:
+            raise PakError("This cartridge doesn't keep a save.")
+        try:
+            self.set(0x0000, 0x0A)
+            if self.chip == "mbc1":
+                self.set(0x6000, 1)
+            yield
+        finally:
+            with contextlib.suppress(PakError):
+                if self.chip == "mbc1":
+                    self.set(0x6000, 0)
+            with contextlib.suppress(PakError):
+                self.set(0x0000, 0)
+
+    def tidy(self, data):
+        """An MBC2 keeps only half of each byte; the rest is noise."""
+        return bytes(b | 0xF0 for b in data) if self.chip == "mbc2" else data
+
+    def _banks(self):
+        for start in range(0, self.ram, 0x2000):
+            if self.chip not in ("none", "mbc2"):
+                self.set(0x4000, start >> 13)
+            yield start, min(0x2000, self.ram - start)
+
+    def _read_save(self, step=None):
+        return self.tidy(b"".join(self.read(0xA000, size, step) for _, size in self._banks()))
+
+    def read_save(self, expected=None, step=None):
+        """The save. Read again until two readings agree, unless the first is what was expected."""
+        with self.save_memory():
+            data = self._read_save(step)
+            for _ in range(3):
+                if data == expected:
+                    return data
+                expected, data = data, self._read_save(step)
+            if data == expected:
+                return data
+        raise PakError("The cartridge gives a different answer each time. Clean its contacts and try again.")
+
+    def _write_save(self, new, old, step=None):
+        with self.save_memory():
+            for start, size in self._banks():
+                for at in range(start, start + size, 32):
+                    block = new[at:at + 32]
+                    if old is None or block != old[at:at + 32]:
+                        for _ in range(3):
+                            self.write(0xA000 + at - start, block)
+                            if self.tidy(self.read(0xA000 + at - start, 32)) == block:
+                                break
+                        else:
+                            raise PakError("The cartridge didn't keep what was written.")
+                    if step:
+                        step(32)
+            if self._read_save() != new:
+                raise PakError("The cartridge didn't keep what was written.")
+
+    def write_save(self, new, current, step=None):
+        """Replace the save, given what the cartridge holds now. On any trouble the old one goes back."""
+        new = self.tidy(new)
+        if len(new) != self.ram or len(current) != self.ram:
+            raise PakError("This save is the wrong size for the cartridge.")
+        self.same_cartridge()
+        try:
+            self._write_save(new, current, step)
+        except PakError as e:
+            try:
+                self.revive()
+                self._write_save(current, None)
+            except PakError:
+                raise Damaged("The cartridge came loose while its save was being written, so the save on it is probably damaged. "
+                              "Both saves are safe on this computer. Push it back in and choose Put save on cartridge again.") from e
+            raise PakError("The new save didn't stick, so the cartridge's old save was put back. Clean its contacts and try again.") from e
+
+    def revive(self):
+        """Start the pak again after a hiccup, and make sure nobody swapped the cartridge."""
+        self.bank = None
+        if not self.power():
+            raise PakError(GONE)
+        self.same_cartridge()
+
+    def same_cartridge(self):
+        if self.read(0x100, 0x60)[0x34:0x50] != self.header:
+            raise PakError("The cartridge was swapped for another one.")
+
+    def read_rom(self, step=None):
+        """The game itself, checked against the sum in its header."""
+        self.supported()
+        data = self._read_rom(step)
+        if (sum(data) - data[0x14E] - data[0x14F]) & 0xFFFF != int.from_bytes(data[0x14E:0x150], "big"):
+            if self._read_rom(step) != data:             # a few real games carry a wrong sum, so ask twice
+                raise PakError("The game didn't copy cleanly. Clean the cartridge's contacts and try again.")
+        return data
+
+    def _read_rom(self, step):
+        out = bytearray()
+        for bank in range(self.rom_size >> 14):
+            at = 0x4000 if bank else 0
+            if bank and self.chip == "mbc1":
+                low = bank & 0x1F
+                self.set(0x6000, 0 if low else 1)        # banks 32, 64 and 96 only show up in the lower half
+                self.set(0x4000, bank >> 5)
+                self.set(0x2000, low or 1)
+                at = 0x4000 if low else 0
+            elif bank and self.chip == "mbc2":
+                self.set(0x2100, bank)
+            elif bank and self.chip != "none":
+                self.set(0x2000, bank & 0xFF)
+                if self.chip == "mbc5":
+                    self.set(0x3000, bank >> 8)
+            out += self.read(at, 0x4000, step)
+        if self.chip == "mbc1":
+            self.set(0x6000, 0)
+            self.set(0x4000, 0)
+        return bytes(out)
+
+
+# ---------------------------------------------------------------- finding it all
+def find(adapter):
+    """The cartridge on one adapter, or a NotReady that says how far it got."""
+    problem = NotReady("The adapter is there, but no N64 controller answers. Plug the controller in. "
+                       "GameCube controllers have no Transfer Pak.")
+    for port in (0, 1):
+        answer = adapter.raw(port, [0])                  # "who are you, and is there something in your slot?"
+        if len(answer) != 3 or answer[0] != 5:
+            continue
+        cart = Cartridge(adapter, port)
+        if not answer[2] & 1:
+            problem = NotReady("The controller is there, but nothing is in its slot. Put the Transfer Pak in, with the cartridge in the pak.")
+            continue
+        try:
+            if cart.power():
+                return cart.identify()
+            problem = NotReady("The controller has something in its slot, but it isn't a Transfer Pak.")
+        except PakError as e:
+            problem = e
+        cart.off()
+    raise problem
+
+
+@contextlib.contextmanager
+def connected():
+    """The first real cartridge found. While this is open, the controller itself doesn't work."""
+    devices, old = adapters()
+    if not devices:
+        raise NotReady("The raphnet adapter that's plugged in is an older model, which can't reach a Transfer Pak." if old else
+                       "No adapter found.")
+    problem = None
+    for device in devices:
+        try:
+            adapter = Adapter(*device)
+        except OSError:
+            problem = NotReady("The adapter is there, but it can't be opened. Unplug it and plug it in again.")
+            continue
+        cart = None
+        try:
+            time.sleep(.25)                              # let the button that started this come up again
+            adapter.ask([SUSPEND, 1])
+            try:
+                cart = find(adapter)
+            except PakError as e:
+                problem = e
+                continue
+            yield cart
+            return
+        finally:
+            if cart:
+                cart.off()
+            with contextlib.suppress(PakError):
+                adapter.ask([SUSPEND, 0])
+            adapter.close()
+    raise problem

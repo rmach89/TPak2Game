@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""The "Game Boy cartridge" choice in EmulationStation's Advanced Game Options.
+
+EmulationStation can't tie an option to one game, only to an emulator core. So each N64 game
+with cartridges gets a core entry of its own that starts the same Mupen64Plus-Next with the same
+options, plus this one. Two add-on files say so; Batocera's own files are only read.
+"""
+import copy
+import hashlib
+import os
+import re
+import unicodedata
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+SHARE = Path(os.environ.get("TPAK_ES_SHARE", "/usr/share/emulationstation"))
+USER = Path(os.environ.get("TPAK_USERDATA", "/userdata")) / "system/configs/emulationstation"
+SYSTEMS, FEATURES = USER / "es_systems_tpak2game.cfg", USER / "es_features_tpak2game.cfg"
+BASE = "mupen64plus-next"
+OPTION = "tpak_cartridge"
+
+
+def core_name(n64):
+    """Shown in the emulator list as "libretro: tpak pokemon stadium usa"."""
+    path = Path(n64)
+    text = unicodedata.normalize("NFKD", path.stem).encode("ascii", "ignore").decode().lower()
+    slug = re.sub(r"[^a-z0-9]+", "_", text).strip("_") or hashlib.sha1(os.fsencode(path.name)).hexdigest()[:8]
+    return "tpak_" + slug + ("" if path.suffix.lower() == ".z64" else "_" + path.suffix.lower().strip("."))
+
+
+def cart_id(gb):
+    return hashlib.sha1(os.fsencode(str(gb))).hexdigest()[:8]
+
+
+def _parse(name):
+    for folder in (USER, SHARE):
+        if (folder / name).exists():
+            return ET.parse(folder / name).getroot()
+    return None
+
+
+def _n64():
+    """Batocera's own N64 system entry, or None when this can't be done here."""
+    try:
+        for other in USER.glob("es_systems_*.cfg"):  # someone else's N64 emulator list would clash with ours
+            if other != SYSTEMS:
+                for system in ET.parse(other).getroot().iter("system"):
+                    if (system.findtext("name") or "").strip() == "n64" and system.find("emulators") is not None:
+                        return None
+        root = _parse("es_systems.cfg")
+        systems = root.iter("system") if root is not None else ()
+        n64 = next((s for s in systems if (s.findtext("name") or "").strip() == "n64"), None)
+        if n64 is None or not n64.findtext("command") or _core_list(n64) is None:
+            return None
+        return n64
+    except (OSError, ET.ParseError):
+        return None
+
+
+def _core_list(n64):
+    for emulator in n64.iter("emulator"):
+        if emulator.get("name") == "libretro":
+            cores = emulator.find("cores")
+            cores = emulator if cores is None else cores
+            if any((c.text or "").strip() == BASE for c in cores.findall("core")):
+                return cores
+    return None
+
+
+def available():
+    return _n64() is not None
+
+
+def _base_features():
+    try:
+        root = _parse("es_features.cfg")
+    except (OSError, ET.ParseError):
+        root = None
+    for emulator in root.findall("emulator") if root is not None else ():
+        if "libretro" in [n.strip() for n in emulator.get("name", "").split(",")]:
+            for core in emulator.iter("core"):
+                if BASE in [n.strip() for n in core.get("name", "").split(",")]:
+                    return core
+    return ET.Element("core")
+
+
+def build(games):
+    """The two files' contents for {n64 path: [(name, gb path)]}."""
+    n64 = _n64()
+    command = re.sub(r"\s-(emulator|core)\s+\S+", "", " ".join(n64.findtext("command").split()))
+    command += f" -emulator libretro -core {BASE}"
+    emulators = copy.deepcopy(n64.find("emulators"))
+    holder = ET.Element("system")
+    holder.append(emulators)
+    cores = _core_list(holder)
+    base = _base_features()
+    options = ET.Element("cores")
+    for path, carts in sorted(games.items()):
+        name = core_name(path)
+        ET.SubElement(cores, "core", command=command).text = name
+        core = copy.deepcopy(base)
+        core.set("name", name)
+        parent = core.find("features")
+        parent = core if parent is None else parent
+        for node in list(parent):  # turning the pak off would only break the cartridge
+            if node.get("value") == "mupen64plus-pak1":
+                parent.remove(node)
+        option = ET.Element("feature", name="GAME BOY CARTRIDGE", value=OPTION, order="-100", group="TRANSFER PAK",
+                            description="The cartridge in player 1's Transfer Pak. Auto keeps the last one used.")
+        for label, gb in carts:
+            ET.SubElement(option, "choice", name=label, value=cart_id(gb))
+        parent.insert(0, option)
+        options.append(core)
+    systems = ET.Element("systemList")
+    system = ET.SubElement(systems, "system")
+    ET.SubElement(system, "name").text = "n64"
+    system.append(emulators)
+    features = ET.Element("features")
+    ET.SubElement(features, "emulator", name="libretro").append(options)
+    out = []
+    for root in (systems, features):
+        ET.indent(root)
+        out.append(b'<?xml version="1.0" encoding="UTF-8"?>\n<!-- Written by TPak2Game: changes here are lost -->\n'
+                   + ET.tostring(root, encoding="utf-8") + b"\n")
+    return out

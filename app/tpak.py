@@ -1,0 +1,1433 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""TPak2Game for Batocera: links, save syncing, backups and settings.
+
+How it works
+  Mupen64Plus-Next loads "<n64 rom>.gb" and "<n64 rom>.sav" as the cartridge in
+  player 1's Transfer Pak. This makes those two names symlinks: one to the Game
+  Boy ROM, one to the save that the Game Boy emulator itself uses. Both consoles
+  then read and write the same file. On a drive without symlinks (exFAT, NTFS)
+  it keeps a copy instead and syncs it before and after every game.
+"""
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+from pathlib import Path
+
+import esmenu
+import pokesave
+import realpak
+from guide import EXCLUSIVE_RULES, REGIONS
+from n64db import N64_CRC
+from realpak import PakError
+
+USERDATA = Path(os.environ.get("TPAK_USERDATA", "/userdata"))
+LIBRETRO = Path(os.environ.get("TPAK_LIBRETRO", "/usr/lib/libretro"))
+HOME = USERDATA / "system" / "add-ons" / "tpak2game"
+OLD_HOME = USERDATA / "system" / "transfer-pak"          # where versions before the move lived
+ROMS, SAVES = USERDATA / "roms", USERDATA / "saves"
+CONF = USERDATA / "system" / "batocera.conf"
+STATE, CARTS, BACKUPS = HOME / "state.json", HOME / "carts", HOME / "backups"
+PICTURES = HOME / "cartridges"
+LOG = HOME / "tpak2game.log"
+REAL = HOME / "real-cartridges"
+KEEP_BACKUPS = 20
+ARCHIVES = (".zip", ".7z")
+SETTINGS = {
+    "emulator": "libretro",
+    "core": "mupen64plus-next",
+    "mupen64plus-pak1": "transfer",
+}
+RAM_SIZES = {1: 0x800, 2: 0x2000, 3: 0x8000, 4: 0x20000, 5: 0x10000}
+BATTERY_TYPES = {0x03, 0x06, 0x09, 0x0D, 0x0F, 0x10, 0x13, 0x1B, 0x1E, 0x22, 0xFC, 0xFE, 0xFF}
+
+# Which Game Boy games go with which N64 game (matched on ROM title + file name)
+_GEN1 = r"pokemon.*(red|blue|green|yellow)|pocket monsters.*(aka|ao|midori|pikachu|red|blue|green|yellow)"
+_GEN2 = r"pokemon.*(gold|silver|crystal|gld|slv)|pm crystal|pocket monsters.*(kin|gin|crystal|gold|silver)"
+GB_RULES = {
+    "gen1": _GEN1,
+    "stadium0": _GEN1,
+    "gen12": _GEN1 + "|" + _GEN2,
+    "pd": r"perfect dark",
+    "golf": r"mario ?golf",
+    "tennis": r"mario ?tennis",
+    "mickey": r"mickey.*speedway",
+    "choro": r"choro ?q",
+    "pawa1": r"power pro kun|pawapuro|powerpro",
+    "pawa2": r"power pro kun|pawapuro|powerpro",
+    "nushi2": r"nushi tsuri",
+    "nushi4": r"nushi tsuri",
+    "puyo": r"puyo puyo",
+    "robopon": r"robopon|robot ponko",
+    "bdaman": r"b daman",
+    "srt": r"super robot|link battler",
+    "beast": r"beast wars",
+    "camera": r"camera",
+    "densha": r"densha",
+    "any": r"",
+}
+# Same games by file name, to explain a ROM version that the core doesn't know
+N64_NAMES = re.compile(
+    r"(pokemon|pocket monsters) stadium|perfect dark|mario (golf|tennis)|mickey.*speedway"
+    r"|robot ponko|nushi tsuri|b daman|super robot taisen|puyo puyo.*party|beast wars|choro ?q|ultraman battle"
+)
+
+
+def log(msg):
+    with contextlib.suppress(OSError):
+        HOME.mkdir(parents=True, exist_ok=True)
+        if LOG.exists() and LOG.stat().st_size > 200_000:
+            LOG.replace(LOG.with_suffix(".old"))
+        with LOG.open("a", encoding="utf-8", errors="replace") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+
+
+# ---------------------------------------------------------------- small helpers
+def norm(text):
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def nice(path):
+    """File name without extension or dump tags."""
+    stem = Path(path).stem
+    return re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", stem).strip() or stem
+
+
+def digest(path):
+    try:
+        return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def write_atomic(path, data):
+    """Replace a file's content. Follows symlinks, so a link stays a link."""
+    path = Path(os.path.realpath(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tpak-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        with contextlib.suppress(OSError):
+            os.chmod(tmp, path.stat().st_mode & 0o777 if path.exists() else 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def locked():
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(HOME / ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def load_state():
+    try:
+        state = json.loads(STATE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        state = {}
+    except (OSError, ValueError):
+        log("state.json was unreadable; kept a copy as state.bad.json")
+        with contextlib.suppress(OSError):
+            shutil.copy(STATE, HOME / "state.bad.json")
+        state = {}
+    links = state.get("links", {})
+    state["links"] = {n64: link for n64, link in links.items() if link.get("mode") in ("symlink", "copy")}
+    return state
+
+
+def save_state(state):
+    write_atomic(STATE, json.dumps(state, indent=2, ensure_ascii=False).encode("utf-8", "surrogateescape"))
+
+
+def set_options(**options):
+    with locked():
+        state = load_state()
+        state.update(options)
+        save_state(state)
+
+
+# ---------------------------------------------------------------- batocera.conf
+def conf_edit(changes):
+    """Set {key: value} in batocera.conf (None removes). Returns the old values."""
+    with contextlib.ExitStack() as stack:
+        with contextlib.suppress(OSError):  # the lock batocera-settings-set uses
+            lock = stack.enter_context(open("/var/run/knulli-settings-set.lock", "a"))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        raw = CONF.read_bytes() if CONF.exists() else b""
+        lines = raw.split(b"\n")
+        if lines and lines[-1] == b"":
+            lines.pop()
+        old = {}
+        for key, value in changes.items():
+            prefix = os.fsencode(key) + b"="
+            hits = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+            old[key] = os.fsdecode(lines[hits[-1]][len(prefix):].strip()) if hits else None
+            for i in reversed(hits):
+                del lines[i]
+            if value is not None:
+                lines.append(prefix + os.fsencode(value))
+        new = b"\n".join(lines) + b"\n"
+        if new != raw:
+            write_atomic(CONF, new)
+        return old
+
+
+def conf_get(key):
+    prefix = os.fsencode(key) + b"="
+    try:
+        hits = [line[len(prefix):] for line in CONF.read_bytes().splitlines() if line.startswith(prefix)]
+    except OSError:
+        return None
+    return os.fsdecode(hits[-1].strip()) if hits else None
+
+
+def cart_key(n64):
+    return conf_keys(n64)["core"].removesuffix("core") + esmenu.OPTION
+
+
+def conf_keys(n64):
+    name = Path(n64).name.replace("=", "").replace("#", "")
+    return {opt: f'n64["{name}"].{opt}' for opt in SETTINGS}
+
+
+# ---------------------------------------------------------------- reading ROMs
+def seven_zip():
+    return next((t for t in ("7zr", "7z", "7za") if shutil.which(t)), None)
+
+
+def zip_member(archive, exts):
+    with zipfile.ZipFile(archive) as z:
+        found = [i for i in z.infolist() if not i.is_dir() and i.filename.lower().endswith(exts)]
+        return max(found, key=lambda i: i.file_size) if found else None
+
+
+def head(path, size, exts):
+    """First bytes of a ROM, looking inside a .zip. None when it can't be read."""
+    path = Path(path)
+    try:
+        if path.suffix.lower() == ".zip":
+            member = zip_member(path, exts)
+            if not member:
+                return None
+            with zipfile.ZipFile(path) as z, z.open(member) as f:
+                return f.read(size)
+        if path.suffix.lower() == ".7z":
+            return None
+        with path.open("rb") as f:
+            return f.read(size)
+    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        return None
+
+
+N64_EXTS, GB_EXTS = (".z64", ".n64", ".v64"), (".gb", ".gbc")
+
+
+N64_REGIONS = {"J": "Japan", "E": "USA", "N": "USA", **dict.fromkeys("PDFISUXYHLW", "Europe")}
+REGION_TAGS = (
+    ("Japan", r"japan|j|ja|jp"), ("USA", r"usa|u|us|ue|world|w|canada|australia, usa"),
+    ("Europe", r"europe|e|eu|ue|world|w|germany|g|france|f|spain|s|italy|i|uk|australia|netherlands|sweden|scandinavia"),
+)
+
+
+def tagged_regions(path):
+    """Regions named in the file name, such as "(USA, Europe)". Empty when it doesn't say."""
+    words = {w.strip().lower() for tag in re.findall(r"[(]([^)]*)[)]", Path(path).stem) for w in tag.split(",")}
+    return {region for region, names in REGION_TAGS if words & set(names.split("|"))}
+
+
+def n64_header(path):
+    data = head(path, 0x40, N64_EXTS)
+    if not data or len(data) < 0x40:
+        return None
+    magic = data[:4]
+    if magic == b"\x37\x80\x40\x12":
+        data = b"".join(data[i:i + 2][::-1] for i in range(0, 0x40, 2))
+    elif magic == b"\x40\x12\x37\x80":
+        data = b"".join(data[i:i + 4][::-1] for i in range(0, 0x40, 4))
+    elif magic != b"\x80\x37\x12\x40":
+        return None
+    return {"crc": data[0x10:0x18].hex().upper(), "region": N64_REGIONS.get(chr(data[0x3E]))}
+
+
+def gb_header(path):
+    data = head(path, 0x150, GB_EXTS)
+    if not data or len(data) < 0x150:
+        return None
+    cart = data[0x147]
+    ram = 0x200 if cart in (0x05, 0x06) else RAM_SIZES.get(data[0x149], 0)
+    if cart == 0xFC:
+        ram = 0x20000
+    return {
+        "title": data[0x134:0x143].split(b"\0")[0].decode("ascii", "replace"),
+        "ram": ram if cart in BATTERY_TYPES else 0,
+        "japan": data[0x14A] == 0,
+        "color": data[0x143] in (0x80, 0xC0),
+        "color_only": data[0x143] == 0xC0,
+        # the check a real Game Boy does at power-on: a mismatch means a damaged or fake ROM
+        "good": (-sum(data[0x134:0x14D]) - 25) & 0xFF == data[0x14D],
+    }
+
+
+def walk(folder, exts):
+    for base, dirs, files in os.walk(folder, followlinks=True):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("images", "videos", "manuals", "media"))
+        for name in files:
+            if name.lower().endswith(exts) and not name.startswith("."):
+                yield Path(base) / name
+
+
+def n64_game(path):
+    """What the screens need to know about one N64 ROM."""
+    path = Path(path)
+    info = n64_header(path)
+    rule = N64_CRC.get(info["crc"]) if info else None
+    region = info["region"] if info else None
+    if not region:
+        tags = tagged_regions(path)
+        region = next(iter(tags)) if len(tags) == 1 else None
+    return {
+        "path": str(path), "name": nice(path), "rule": rule, "readable": info is not None,
+        "region": region, "exclusive": rule in EXCLUSIVE_RULES, "archive": path.suffix.lower() in ARCHIVES,
+    }
+
+
+def scan_n64():
+    games = []
+    for path in walk(ROMS / "n64", N64_EXTS + ARCHIVES):
+        game = n64_game(path)
+        if game["rule"] or N64_NAMES.search(norm(path.stem)):
+            games.append(game)
+    return games
+
+
+def in_region(game, region, japan_extras):
+    """Whether an N64 game belongs on this region's list. One that doesn't say is always shown."""
+    if game["region"] in (None, region):
+        return True
+    return region != "Japan" and japan_extras and game["region"] == "Japan" and game["exclusive"]
+
+
+def guess_region(games):
+    """The region most of the N64 games are from."""
+    found = [g["region"] for g in games]
+    return max(REGIONS, key=found.count)
+
+
+def scan_gb():
+    games = []
+    for system in ("gb", "gbc"):
+        for path in walk(ROMS / system, GB_EXTS + ARCHIVES):
+            info = gb_header(path) or {}
+            games.append({
+                "path": str(path), "name": nice(path), "system": system,
+                "title": info.get("title", ""), "japan": info.get("japan"), "tags": tagged_regions(path),
+                "color": info.get("color", system == "gbc"), "color_only": info.get("color_only", system == "gbc"), "ram": info.get("ram"),
+                "key": norm(info.get("title", "") + " " + path.stem),
+            })
+    return sorted(games, key=lambda g: norm(g["name"]))
+
+
+# ScreenScraper, asked through the relay that holds the developer login. Nothing secret is in this file.
+RELAY = os.environ.get("TPAK_RELAY", "https://ps5bato-log-relay.rmachnowski2000.workers.dev") + "/transferpak/screenscraper/"
+SS_SYSTEMS = {"n64": 14, "gb": 9, "gbc": 10}
+SS_REGIONS = {"USA": ("us", "ame", "wor", "eu", "uk"), "Europe": ("eu", "uk", "wor", "fr", "de", "sp", "it", "us"),
+              "Japan": ("jp", "asi", "wor")}
+MAX_PICTURE = 8_000_000
+
+
+def ask_relay(url, limit, again=True):
+    request = urllib.request.Request(url, headers={"X-Transfer-Pak": "screenscraper-1", "User-Agent": "transfer-pak-batocera/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=40) as reply:
+            data = reply.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        if e.code == 429 and again:                            # too fast: wait, then once more
+            time.sleep(float(os.environ.get("TPAK_WAIT", 8)))
+            return ask_relay(url, limit, False)
+        if e.code in (429, 430, 431):
+            raise PakError("ScreenScraper's limit for today is used up. Try again tomorrow; the pictures you already have are kept.") from None
+        if e.code == 404:
+            return None                                        # the site doesn't know this game
+        if e.code in (401, 423):
+            raise PakError("ScreenScraper is closed or too busy at the moment. Try again later.") from None
+        if e.code in (403, 426):
+            raise PakError("ScreenScraper refused the relay's login or this app's name. The relay's settings need a look.") from None
+        if e.code == 503:
+            raise PakError("ScreenScraper isn't set up on the relay yet.") from None
+        raise PakError(f"The picture site answered with error {e.code}. Try again later.") from None
+    except (OSError, ValueError) as e:
+        log(f"relay: {e!r}")
+        raise PakError("The picture site can't be reached. Check that this computer is online.") from None
+    return data if len(data) <= limit else None
+
+
+def fingerprint(path):
+    """(crc, md5, sha1, size) of the ROM itself: unpacked, and in the byte order that databases list."""
+    exts = N64_EXTS if ROMS / "n64" in Path(path).parents else GB_EXTS
+    if Path(path).suffix.lower() == ".7z":
+        return None
+    try:
+        if Path(path).suffix.lower() == ".zip":
+            member = zip_member(path, exts)
+            if not member:
+                return None
+            with zipfile.ZipFile(path) as z:
+                data = z.read(member)
+        else:
+            data = Path(path).read_bytes()
+    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        return None
+    if exts is N64_EXTS and data[:4] in (b"\x37\x80\x40\x12", b"\x40\x12\x37\x80"):
+        import array
+        words = array.array("H" if data[0] == 0x37 else "I", data[:len(data) & ~3])
+        words.byteswap()
+        data = words.tobytes()
+    return f"{zlib.crc32(data):08X}", hashlib.md5(data).hexdigest().upper(), hashlib.sha1(data).hexdigest().upper(), len(data)
+
+
+def fetch_picture(path, region):
+    """Get one cartridge picture into the app's own folder. True when there was one."""
+    path = Path(path)
+    system = next(s for s in SS_SYSTEMS if ROMS / s in path.parents)
+    asked = {"output": "json", "systemeid": SS_SYSTEMS[system], "romtype": "rom", "romnom": path.name}
+    found = fingerprint(path)
+    if found:
+        asked.update(crc=found[0], md5=found[1], sha1=found[2], romtaille=found[3])
+    answer = ask_relay(RELAY + "jeuInfos.php?" + urllib.parse.urlencode(asked), 6_000_000)
+    if answer is None:
+        return False
+    try:
+        medias = json.loads(answer)["response"]["jeu"]["medias"]
+    except (ValueError, KeyError, TypeError):
+        if b"log relay" in answer[:200]:
+            raise PakError("The relay needs its new code before it can hand out cartridge pictures.") from None
+        return False
+    order = SS_REGIONS.get(region) or SS_REGIONS["USA"]
+    carts = [m for m in medias if isinstance(m, dict) and m.get("type") == "support-2D" and str(m.get("url", "")).startswith(RELAY)]
+    carts.sort(key=lambda m: order.index(m.get("region")) if m.get("region") in order else len(order))
+    if not carts:
+        return False
+    picture = ask_relay(carts[0]["url"] + "&maxwidth=640&maxheight=640", MAX_PICTURE)
+    ext = next((e for magic, e in ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg")) if picture and picture.startswith(magic)), None)
+    if not ext:
+        return False
+    write_atomic(PICTURES / system / (path.stem + ext), picture)
+    return True
+
+
+def missing_pictures(n64, gb, art):
+    """[(path, region)]: Transfer Pak games, and the cartridges that go with them, that have no picture."""
+    rules = [r for r in GB_RULES if r != "any"]
+    linked = {link["gb"] for link in load_state()["links"].values()}
+    games = [(g["path"], g["region"]) for g in n64 if g["rule"]]
+    for x in gb:
+        if x["path"] in linked or any(fits(r, x) for r in rules):
+            tags = [r for r in REGIONS if r in x["tags"]]
+            games.append((x["path"], "Japan" if x["japan"] else tags[0] if tags else "USA"))
+    return [(path, region) for path, region in games if not find_art(art, path)]
+
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+CART_FOLDERS = {"cartridge", "cartridges", "cart", "carts", "support", "supports", "physicalmedia", "support-2d", "support2d"}
+
+
+def scan_art():
+    """The player's own cartridge pictures: {(system, file stem): path}. Only ever reads.
+
+    First the <cartridge> pictures in gamelist.xml, then files in the ROM folders that are named
+    like Batocera's ("Game-cartridge.png") or that sit in a folder of cartridge pictures."""
+    art = {}
+    for system in ("n64", "gb", "gbc"):
+        folder = ROMS / system
+        for base, dirs, files in os.walk(folder):
+            in_carts = Path(base).name.lower() in CART_FOLDERS
+            for name in files:
+                stem, ext = os.path.splitext(name)
+                named = re.fullmatch(r"(.+)[-_](?:cartridge|cart)", stem, re.I)
+                if ext.lower() in IMAGE_EXTS and (named or in_carts):
+                    art[system, named[1] if named else stem] = os.path.join(base, name)
+        try:
+            root = ET.parse(folder / "gamelist.xml").getroot()
+        except (OSError, ET.ParseError):
+            continue
+        for game in root.iter("game"):
+            name = (game.findtext("cartridge") or "").strip()
+            file = folder / name.removeprefix("./").replace("~/", str(USERDATA / "system") + "/")
+            if name and file.is_file():
+                art[system, Path(game.findtext("path") or "").stem] = str(file)
+    return art
+
+
+def find_art(art, path):
+    """The cartridge picture for one game, or None. One dropped in the app's own folder wins."""
+    path = Path(path)
+    system = next((s for s in ("n64", "gb", "gbc") if ROMS / s in path.parents), "")
+    for stem in (path.stem, nice(path)):
+        for folder in (PICTURES / system, PICTURES):
+            for ext in IMAGE_EXTS:
+                if (folder / (stem + ext)).is_file():
+                    return str(folder / (stem + ext))
+    return art.get((system, path.stem)) or art.get((system, nice(path)))
+
+
+def fits(rule, gb):
+    return bool(rule) and re.search(GB_RULES[rule], gb["key"]) is not None
+
+
+def same_region(region, gb):
+    """Whether a cartridge is from the N64 game's region. The ROM says Japan or not;
+    USA and Europe are told apart by the file name, when it says."""
+    if region is None:
+        return True
+    if gb["japan"] is not None and gb["japan"] != (region == "Japan"):
+        return False
+    return region in gb["tags"] or not gb["tags"] or (gb["japan"] is not None and region == "Japan")
+
+
+def extract(archive, exts, dest):
+    """Unpack the game inside an archive to dest."""
+    archive, dest = Path(archive), Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".tpak-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            if archive.suffix.lower() == ".zip":
+                member = zip_member(archive, exts)
+                if not member:
+                    raise PakError(f"There is no game inside {archive.name}.")
+                with zipfile.ZipFile(archive) as z, z.open(member) as f:
+                    shutil.copyfileobj(f, out)
+            else:
+                tool = seven_zip()
+                if not tool:
+                    raise PakError(f"This system can't open .7z files. Unpack {archive.name} yourself first.")
+                run = subprocess.run(
+                    [tool, "e", "-so", "-y", "--", str(archive)] + [f"*{e}" for e in exts],
+                    stdout=out, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                )
+                if run.returncode or out.tell() == 0:
+                    raise PakError(f"{archive.name} could not be unpacked.")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+    except zipfile.BadZipFile:
+        raise PakError(f"{archive.name} is damaged.") from None
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+    return dest
+
+
+def unpack_n64(archive):
+    """The core finds the cartridge by the ROM's file name, so it needs a plain ROM."""
+    archive = Path(archive)
+    for ext in N64_EXTS:
+        if archive.with_suffix(ext).exists():
+            return archive.with_suffix(ext)
+    ext = ".z64"
+    if archive.suffix.lower() == ".zip":
+        try:
+            member = zip_member(archive, N64_EXTS)
+        except (OSError, zipfile.BadZipFile):
+            member = None
+        if member:
+            ext = Path(member.filename).suffix.lower()
+    return extract(archive, N64_EXTS, archive.with_suffix(ext))
+
+
+# ---------------------------------------------------------------- saves
+def save_file(gb, system):
+    """The .srm that the Game Boy cores use for this ROM."""
+    gb = Path(gb)
+    stems = [gb.stem]
+    if gb.suffix.lower() == ".zip":
+        with contextlib.suppress(OSError, zipfile.BadZipFile):
+            member = zip_member(gb, GB_EXTS)
+            if member:
+                stems.append(Path(member.filename).stem)
+    files = [SAVES / system / f"{stem}.srm" for stem in stems]
+    existing = [f for f in files if f.exists()]
+    return max(existing, key=lambda f: f.stat().st_mtime) if existing else files[0]
+
+
+def backup(path, folder, always_note=""):
+    """Keep a dated copy unless the newest copy is already identical."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    folder = BACKUPS / folder
+    folder.mkdir(parents=True, exist_ok=True)
+    old = sorted(folder.glob("*" + path.suffix))
+    if old and digest(old[-1]) == digest(path):
+        return old[-1]
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest, n = folder / f"{stamp}-0{path.suffix}", 0
+    while dest.exists():
+        n += 1
+        dest = folder / f"{stamp}-{n}{path.suffix}"
+    shutil.copyfile(path, dest)
+    for extra in old[:max(0, len(old) + 1 - KEEP_BACKUPS)]:
+        with contextlib.suppress(OSError):
+            extra.unlink()
+    log(f"backup {path} -> {dest} {always_note}")
+    return dest
+
+
+def backup_folder(link):
+    return f'{link["system"]}/{Path(link["save"]).stem}'
+
+
+def side_files(n64):
+    return Path(str(n64) + ".gb"), Path(str(n64) + ".sav")
+
+
+def place(side, target):
+    """Point side at target. Returns 'symlink', or 'copy' where links don't work."""
+    if side.is_symlink():
+        if os.readlink(side) == str(target):
+            return "symlink"
+        side.unlink()
+    elif side.exists():
+        backup(side, f"replaced/{side.stem}", "(was already there)")
+        side.unlink()
+    try:
+        os.symlink(target, side)
+        return "symlink"
+    except OSError:
+        shutil.copyfile(target, side)
+        return "copy"
+
+
+def sync_save(n64, link):
+    """Bring both sides of one link together. Never discards data without a backup."""
+    if not link["ram"]:
+        return
+    save, side = Path(link["save"]), side_files(n64)[1]
+    if not save.exists():
+        if link["mode"] == "copy" and side.is_file():
+            write_atomic(save, side.read_bytes())
+        else:
+            write_atomic(save, b"\xff" * link["ram"])  # an empty battery save
+            log(f"created empty save {save}")
+    size = save.stat().st_size
+    if size < link["ram"]:  # the N64 core rejects a short file
+        backup(save, backup_folder(link), "(before padding)")
+        write_atomic(save, save.read_bytes() + b"\xff" * (link["ram"] - size))
+
+    if link["mode"] == "symlink":
+        if side.is_symlink() and os.readlink(side) == str(save):
+            return
+        # The link was replaced or removed. Keep any newer save found there.
+        if side.is_file() and not side.is_symlink() and digest(side) != digest(save):
+            backup(side, backup_folder(link), "(found beside the N64 game)")
+            if side.stat().st_mtime > save.stat().st_mtime and side.stat().st_size >= link["ram"]:
+                backup(save, backup_folder(link), "(older side)")
+                write_atomic(save, side.read_bytes())
+        link["mode"] = place(side, save)
+        link["synced"] = digest(save)
+        return
+
+    a, b = digest(save), digest(side)
+    if a != b:
+        last = link.get("synced")
+        if b is None or b == last:
+            source, dest = save, side
+        elif a == last:
+            source, dest = side, save
+        else:  # both changed: newest wins, the other is kept in backups
+            newer_side = side.stat().st_mtime > save.stat().st_mtime
+            source, dest = (side, save) if newer_side else (save, side)
+        backup(dest, backup_folder(link), "(before sync)")
+        write_atomic(dest, source.read_bytes())
+        log(f"synced {source} -> {dest}")
+    link["synced"] = digest(save)
+
+
+def repair(n64, link):
+    """Re-create anything missing for one link."""
+    if not Path(n64).exists():
+        raise PakError("The N64 game was moved or deleted.")
+    if not Path(link["gb"]).exists():
+        raise PakError("The Game Boy game was moved or deleted.")
+    link["save"] = str(save_file(link["gb"], link["system"]))
+    cart = Path(link["cart"])
+    if not cart.exists():
+        extract(link["gb"], GB_EXTS, cart)
+    rom_side = side_files(n64)[0]
+    ok = rom_side.is_symlink() and os.readlink(rom_side) == str(cart)
+    if not ok and not (link.get("rom_mode") == "copy" and rom_side.is_file()):
+        link["rom_mode"] = place(rom_side, cart)
+    sync_save(n64, link)
+
+
+# ---------------------------------------------------------------- insert / eject
+def core_available():
+    return (LIBRETRO / "mupen64plus-next_libretro.so").exists()
+
+
+def system_of(gb):
+    return "gbc" if ROMS / "gbc" in Path(gb).parents else "gb"
+
+
+def ready_cart(gb):
+    """(unpacked ROM, header) of a Game Boy game, or a PakError that says what's wrong with it."""
+    gb = Path(gb)
+    if not gb.exists():
+        raise PakError("The Game Boy game was moved or deleted.")
+    cart = gb
+    if gb.suffix.lower() in ARCHIVES:
+        tag = hashlib.sha1(os.fsencode(gb)).hexdigest()[:8]
+        cart = CARTS / f"{gb.stem}-{tag}.gb"
+        if not cart.exists():
+            extract(gb, GB_EXTS, cart)
+    info = gb_header(cart)
+    if not info:
+        raise PakError(f"{gb.name} doesn't look like a Game Boy game.")
+    if not info["good"]:
+        raise PakError(f"{gb.name} is damaged: its built-in check fails, so a real Game Boy wouldn't start it either. Try another copy.")
+    return cart, info
+
+
+def plug(state, n64, gb, system):
+    """Swap the cartridge itself. The caller holds the lock and saves the state."""
+    cart, info = ready_cart(gb)
+    old = state["links"].get(str(n64))
+    if old:
+        remove_sides(n64, old)
+    save = save_file(gb, system)
+    link = {
+        "gb": str(gb), "cart": str(cart), "system": system, "save": str(save), "ram": info["ram"], "mode": "symlink",
+        "loaded": list(old.get("loaded", [old["gb"]])) if old else [], "known": list(old.get("known", [])) if old else [],
+    }
+    if old:
+        link["previous"] = old["previous"]
+        link.update({k: old[k] for k in ("live", "before_live") if k in old})
+    if str(gb) not in link["loaded"]:
+        link["loaded"].append(str(gb))
+    backup(save, backup_folder(link), "(before linking)")
+    rom_side, save_side = side_files(n64)
+    link["rom_mode"] = place(rom_side, cart)
+    if info["ram"]:
+        # A real .sav here is someone's hand-made setup: put it in backups first.
+        if save_side.is_file() and not save_side.is_symlink():
+            backup(save_side, f"replaced/{save_side.stem}", "(was already there)")
+            save_side.unlink()
+        sync_save(n64, link)
+    state["links"][str(n64)] = link
+    return link
+
+
+def insert(n64, gb, system, matches=()):
+    """Put a Game Boy game in an N64 game's Transfer Pak, and load the ones that match for swapping."""
+    n64, gb = Path(n64), Path(gb)
+    if not core_available():
+        raise PakError("This Batocera build doesn't include the Mupen64Plus-Next N64 core, which the Transfer Pak needs.")
+    if n64.suffix.lower() in ARCHIVES:
+        n64 = unpack_n64(n64)
+    ready_cart(gb)
+    with locked():
+        state = load_state()
+        first = str(n64) not in state["links"]
+        link = plug(state, n64, gb, system)
+        link.pop("before_live", None)
+        add_matches(link, matches)
+        keys = conf_keys(n64)
+        settings = dict(SETTINGS)
+        if not first and conf_get(keys["core"]) == esmenu.core_name(n64):
+            settings["core"] = esmenu.core_name(n64)
+        previous = conf_edit({**{keys[opt]: value for opt, value in settings.items()}, cart_key(n64): esmenu.cart_id(gb)})
+        if first:
+            link["previous"] = {opt: previous[keys[opt]] for opt in SETTINGS}
+        if previous[cart_key(n64)] not in (None, esmenu.cart_id(gb)):
+            state["restart"] = time.time()          # the menu would still show the other cartridge
+        write_menu(state)
+        save_state(state)
+    log(f"inserted {gb} into {n64} ({link['mode']})")
+    return str(n64)
+
+
+# ---------------------------------------------------------------- loaded cartridges
+def add_matches(link, matches):
+    """Load games that fit, once each: one that was unloaded stays unloaded."""
+    new = [str(m) for m in matches if str(m) not in link["known"]]
+    link["known"] += new
+    link["loaded"] += [m for m in new if m not in link["loaded"]]
+    return bool(new)
+
+
+def load_new(matches):
+    """After a scan: {n64 path: [matching Game Boy games]}. Loads the ones added since."""
+    with locked():
+        state = load_state()
+        changed = False
+        for n64, link in state["links"].items():
+            link.setdefault("loaded", [link["gb"]])
+            link.setdefault("known", [])
+            changed |= add_matches(link, matches.get(n64, ()))
+        if write_menu(state) or changed:
+            save_state(state)
+
+
+def toggle_loaded(n64, gb):
+    """Load or unload one cartridge. Returns whether it is loaded now."""
+    with locked():
+        state = load_state()
+        link = state["links"][str(n64)]
+        gb = str(gb)
+        if gb == link["gb"]:
+            raise PakError("This cartridge is in the pak now. Plug in another one first, or eject it.")
+        if gb in link["loaded"]:
+            link["loaded"].remove(gb)
+            if gb not in link["known"]:
+                link["known"].append(gb)
+        else:
+            ready_cart(gb)
+            link["loaded"].append(gb)
+        write_menu(state)
+        save_state(state)
+        return gb in link["loaded"]
+
+
+def loaded_carts(link):
+    """[(name, path)] of the loaded cartridges that still exist, by name."""
+    carts = [p for p in link.get("loaded", [link["gb"]]) if Path(p).exists()]
+    names = [nice(p) for p in carts]
+    return sorted(((nice(p) if names.count(nice(p)) == 1 else Path(p).stem, p) for p in carts), key=lambda c: norm(c[0]))
+
+
+def write_menu(state):
+    """Keep EmulationStation's add-on files in step. True when they changed."""
+    games = {n64: loaded_carts(link) for n64, link in state["links"].items() if Path(n64).exists()}
+    changed = False
+    try:
+        if games and esmenu.available():
+            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games)):
+                if not path.exists() or path.read_bytes() != data:
+                    write_atomic(path, data)
+                    changed = True
+        else:
+            for n64 in games:                       # never leave a game on an entry that no longer exists
+                key = conf_keys(n64)["core"]
+                if conf_get(key) == esmenu.core_name(n64):
+                    conf_edit({key: esmenu.BASE})
+            for path in (esmenu.SYSTEMS, esmenu.FEATURES):
+                if path.exists():
+                    path.unlink()
+                    changed = True
+    except OSError as e:
+        log(f"menu: {e!r}")
+    if changed:
+        state["reload"] = True
+    return changed
+
+
+def menu_pending(state):
+    """Whether a menu restart would add the cartridge choice to some game."""
+    return esmenu.SYSTEMS.exists() and any(conf_get(conf_keys(n)["core"]) == esmenu.BASE for n in state["links"])
+
+
+def menu_on(force=False):
+    """Move linked games to their own menu entry. Only safe when EmulationStation is about to
+    start: until it has read the new files, it couldn't start a game that uses one."""
+    with locked():
+        state = load_state()
+        write_menu(state)
+        if (force or es_started() is None) and esmenu.SYSTEMS.exists():
+            conf_edit({conf_keys(n)["core"]: esmenu.core_name(n) for n in state["links"] if Path(n).exists()})
+            state.pop("reload", None)
+            state.pop("restart", None)
+        save_state(state)
+
+
+def reload_menu():
+    """Ask EmulationStation to read its lists again, as its own "update game lists" does."""
+    with locked():
+        state = load_state()
+        state.pop("reload", None)
+        save_state(state)
+    try:
+        urllib.request.urlopen("http://127.0.0.1:1234/reloadgames", timeout=10).close()
+    except (OSError, ValueError) as e:
+        log(f"menu reload: {e!r}")
+
+
+def remove_sides(n64, link):
+    with contextlib.suppress(PakError, OSError):
+        sync_save(n64, link)
+    rom_side, save_side = side_files(n64)
+    for side, mode in ((rom_side, link.get("rom_mode")), (save_side, link["mode"])):
+        if side.is_symlink() or (mode == "copy" and side.is_file()):
+            side.unlink()
+
+
+def eject(n64):
+    """Take the cartridge out and put the game's old settings back."""
+    with locked():
+        state = load_state()
+        link = state["links"].get(str(n64))
+        if not link:
+            return
+        remove_sides(n64, link)
+        keys = conf_keys(n64)
+        conf_edit({**{keys[opt]: link["previous"].get(opt) for opt in SETTINGS}, cart_key(n64): None})
+        del state["links"][str(n64)]
+        write_menu(state)
+        save_state(state)
+    log(f"ejected from {n64}")
+
+
+def status(n64, link):
+    """(ok, sentence) for the GUI."""
+    if not Path(link["gb"]).exists():
+        return False, "The Game Boy game was moved or deleted."
+    rom_side, save_side = side_files(n64)
+    if not rom_side.exists() or (link["ram"] and not save_side.exists()):
+        return False, "The link is broken. It will be repaired next time you play."
+    if link.get("wrong_core"):
+        return False, f'Last time this opened in "{link["wrong_core"]}". Set its emulator to Auto in Advanced Game Options, then plug it in again here.'
+    if link.get("swap_failed"):
+        return False, link["swap_failed"]
+    if link.get("live_note") and not (link.get("rescued") and link["live_note"][0]):
+        return link["live_note"][0], link["live_note"][1]
+    if link.get("rescued"):
+        return True, "Last time the N64 game closed in the middle of saving, so your last good save was put back."
+    if not link["ram"]:
+        return True, "This cartridge has no save of its own."
+    data = Path(link["save"]).read_bytes()
+    if len(set(data)) <= 1:
+        return True, "No save yet. Play and save on Game Boy first."
+    return True, "One save, shared by both games." if link["mode"] == "symlink" else "Save copied both ways around every game."
+
+
+# ---------------------------------------------------------------- save guard
+# title in the ROM: (first byte, end, where the sum is stored) of the main save
+SAVE_CHECKS = {
+    "POKEMON RED": (0x2598, 0x3523, 0x3523), "POKEMON BLUE": (0x2598, 0x3523, 0x3523),
+    "POKEMON YELLOW": (0x2598, 0x3523, 0x3523),
+    "POKEMON_GLD": (0x2009, 0x2D69, 0x2D69), "POKEMON_SLV": (0x2009, 0x2D69, 0x2D69),
+    "PM_CRYSTAL": (0x2009, 0x2B83, 0x2D0D),
+}
+
+
+def pokemon_save_ok(cart, data):
+    """True or False as the Pokemon game itself would judge its save; None for any other cartridge."""
+    info = gb_header(cart)
+    # Gold and Silver carry a product code after the 11-letter title
+    where = info and not info["japan"] and (SAVE_CHECKS.get(info["title"]) or SAVE_CHECKS.get(info["title"][:11]) or
+                                            SAVE_CHECKS.get(info["title"][:10]))
+    if not where:
+        return None
+    start, end, at = where
+    if len(data) < 0x8000 or not any(data[start:end]):
+        return False
+    if start == 0x2598:
+        return ~sum(data[start:end]) & 0xFF == data[at]
+    return sum(data[start:end]) & 0xFFFF == int.from_bytes(data[at:at + 2], "little")
+
+
+def guard_save(n64, link):
+    """Closing the N64 game halfway through a write leaves a save the Game Boy game calls
+    destroyed. If the save was good before this session and isn't now, put the good one back."""
+    good = link.pop("good_copy", None)
+    save = Path(link["save"])
+    if not good or not Path(good).is_file() or pokemon_save_ok(link["cart"], save.read_bytes()):
+        return
+    kept = backup(save, f'damaged/{save.stem}', "(half-written by the N64 game)")
+    write_atomic(save, Path(good).read_bytes())
+    if link["mode"] == "copy":
+        sync_save(n64, link)
+    link["rescued"] = time.time()
+    log(f"restored {save} from {good}; the damaged one is {kept}")
+
+
+# ---------------------------------------------------------------- game start / stop
+def park_auto_state(system, rom, why):
+    """An auto save state holds old save memory and would undo the other console's progress."""
+    pattern = glob.escape(str(SAVES / system / Path(rom).stem)) + ".state.auto*"
+    for path in glob.glob(pattern):
+        dest = BACKUPS / "auto-states" / system / f"{time.strftime('%Y%m%d-%H%M%S')}-{Path(path).name}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(path, dest)
+        log(f"moved auto state {path} -> {dest} ({why})")
+
+
+def links_for(state, system, rom):
+    """Links that this launch uses."""
+    rom = os.path.abspath(rom)
+    for n64, link in state["links"].items():
+        mine = n64 if system == "n64" else link["gb"]
+        if system != "n64" and link["system"] != system:
+            continue
+        if rom == mine or os.path.realpath(rom) == os.path.realpath(mine):
+            yield n64, link
+
+
+def swap_chosen(state, n64, link):
+    """Plug in the cartridge picked in Advanced Game Options, if it isn't the one in the pak."""
+    link.pop("swap_failed", None)
+    chosen = conf_get(cart_key(n64))
+    gb = next((p for p in link.get("loaded", ()) if esmenu.cart_id(p) == chosen), None)
+    if not gb or gb == link["gb"] or chosen == link.get("before_live"):    # playing live swapped it since
+        return link
+    link.pop("before_live", None)
+    try:
+        new = plug(state, n64, gb, system_of(gb))
+        log(f"swapped to {gb} for {n64}")
+        return new
+    except PakError as e:
+        link["swap_failed"] = f"{nice(gb)} couldn't be plugged in. {e}"
+        log(f"swap {n64}: {e}")
+        return link
+
+
+def hook(event, system, emulator="", core="", rom=""):
+    if system not in ("n64", "gb", "gbc") or event not in ("gameStart", "gameStop"):
+        return
+    with locked():
+        state = load_state()
+        for n64, link in list(links_for(state, system, rom)):
+            try:
+                if event == "gameStart" and system == "n64":
+                    link = swap_chosen(state, n64, link)
+                    if link.get("live"):
+                        link = live_start(state, n64, link)
+                repair(n64, link)
+                if event == "gameStop" and system == "n64":
+                    guard_save(n64, link)
+                    live_stop(link)
+                now = digest(link["save"])
+                if event == "gameStart":
+                    copy = backup(link["save"], backup_folder(link))
+                    link.pop("good_copy", None)
+                    link.pop("rescued", None)
+                    if system == "n64" and copy and pokemon_save_ok(link["cart"], copy.read_bytes()):
+                        link["good_copy"] = str(copy)
+                    link["at_start"] = now
+                    if system == "n64":
+                        link["wrong_core"] = "" if core == SETTINGS["core"] else (core or emulator)
+                elif link.pop("at_start", now) != now:
+                    if system == "n64":
+                        park_auto_state(link["system"], link["gb"], "save changed on N64")
+                    else:
+                        park_auto_state("n64", n64, "save changed on Game Boy")
+            except (PakError, OSError) as e:
+                log(f"{event} {rom}: {e}")
+        save_state(state)
+
+
+# ---------------------------------------------------------------- real cartridges
+def blank(data):
+    return len(set(data)) <= 1
+
+
+def header_of(rom):
+    """The part of a ROM's header that tells one Game Boy game and version from another."""
+    data = head(rom, 0x150, GB_EXTS)
+    return data[0x134:0x150] if data and len(data) == 0x150 else None
+
+
+def match_cart(header):
+    """(ROM in the library, system) of the same game as a real cartridge, or None."""
+    for system in ("gb", "gbc"):
+        for path in walk(ROMS / system, GB_EXTS + ARCHIVES):
+            if header_of(path) == header:
+                return str(path), system
+    return None
+
+
+def last_seen(cart):
+    """What this cartridge held when this app last read or wrote it. That's how a change made elsewhere shows."""
+    try:
+        return (REAL / f"{cart.id}.sav").read_bytes()
+    except OSError:
+        return None
+
+
+def remember(cart, data):
+    write_atomic(REAL / f"{cart.id}.sav", data)
+    (REAL / f"{cart.id}.unfinished").unlink(missing_ok=True)
+
+
+def dump_folder(cart):
+    return f"real-cartridges/{re.sub(r'[^A-Za-z0-9]+', ' ', cart.title).strip() or 'Unknown'} {cart.id[:6]}"
+
+
+def keep_dump(cart, data):
+    """A dated copy of what's on the cartridge."""
+    REAL.mkdir(parents=True, exist_ok=True)
+    fresh = REAL / "reading.sav"
+    write_atomic(fresh, data)
+    try:
+        return backup(fresh, dump_folder(cart), "(from the real cartridge)")
+    finally:
+        fresh.unlink(missing_ok=True)
+
+
+def step_counter(total, progress):
+    done = [0]
+
+    def step(n):
+        done[0] += n
+        if progress and done[0] % 1024 == 0:
+            progress(min(99, done[0] * 100 // total))
+    return step
+
+
+def look_at_cart():
+    """What the screen shows about the cartridge that's connected now."""
+    with realpak.connected() as cart:
+        cart.supported()
+        info = {"id": cart.id, "title": cart.title, "ram": cart.ram, "size": cart.rom_size, "adapter": cart.adapter.name,
+                "header": cart.header, "color": cart.color, "japan": cart.japan, "firmware": ""}
+        with contextlib.suppress(PakError):
+            info["firmware"] = cart.adapter.version()
+    info["rom"] = match_cart(info["header"])
+    return info
+
+
+def check_cart_save(rom, data):
+    if blank(data):
+        raise PakError("There is no save on this cartridge yet. If there used to be one, its battery may be empty.")
+    if rom and pokemon_save_ok(ready_cart(rom)[0], data) is False:
+        raise PakError("The save on this cartridge is damaged, so it wasn't used. A copy is in the backups folder.")
+
+
+def same_game(cart, wanted):
+    if cart.id != wanted:
+        raise PakError("This is a different cartridge than before. Choose Look again first.")
+
+
+def dump_save(wanted, progress=None):
+    """Copy the real cartridge's save to this computer. Returns (dated copy, whether a game here uses it now)."""
+    with realpak.connected() as cart:
+        same_game(cart, wanted)
+        data = cart.read_save(last_seen(cart), step_counter(cart.ram * 2, progress))
+        copy = keep_dump(cart, data)
+        rom = match_cart(cart.header)
+        check_cart_save(rom and rom[0], data)
+        if rom:
+            with locked():
+                state = load_state()
+                use_save(state, *rom, data)
+                save_state(state)
+        remember(cart, data)
+    log(f"read the save of {cart.title} ({cart.id})")
+    return str(copy), bool(rom)
+
+
+def use_save(state, rom, system, data, why="save came from the real cartridge"):
+    """Make data the save of a Game Boy game here, and of every N64 game that has it plugged in."""
+    save = save_file(rom, system)
+    old = save.read_bytes() if save.exists() else b""
+    if old[:len(data)] != data:
+        backup(save, f"{system}/{save.stem}", f"(before: {why})")
+        write_atomic(save, data + old[len(data):])       # some emulators keep the clock after the save
+        park_auto_state(system, rom, why)
+    for n64, link in state["links"].items():
+        if link["gb"] == str(rom):
+            if link["mode"] == "copy":
+                link["synced"] = digest(side_files(n64)[1])     # so that the new save wins
+            sync_save(n64, link)
+            park_auto_state("n64", n64, why)
+
+
+def our_save(rom, system, size):
+    """This computer's save, if it's fit for a real cartridge."""
+    save = save_file(rom, system)
+    data = save.read_bytes()[:size] if save.exists() else b""
+    if len(data) < size or blank(data):
+        raise PakError("There is no save for this game on this computer yet.")
+    if pokemon_save_ok(ready_cart(rom)[0], data) is False:
+        raise PakError("The save on this computer is damaged, so it wasn't put on the cartridge.")
+    return data
+
+
+def store_save(cart, data, force=False, progress=None):
+    """Put a save on the real cartridge. Returns False when it was already there.
+
+    The cartridge's own save is copied here first. Unless forced, it's only replaced when it's
+    the one this app last saw, so progress made on a real Game Boy is never lost silently."""
+    data, seen = cart.tidy(data), last_seen(cart)
+    step = step_counter(cart.ram * 2, progress)
+    now = cart.read_save(seen, step)
+    if now == data:
+        remember(cart, now)
+        return False
+    keep_dump(cart, now)
+    mark = REAL / f"{cart.id}.unfinished"
+    if now != seen and not blank(now) and not force and not mark.exists():
+        raise realpak.Changed("The cartridge has a save that this computer hasn't seen, maybe from playing on a real Game Boy. "
+                              "Replacing it can undo progress. A copy of it is in the backups folder either way.")
+    write_atomic(mark, b"")
+    try:
+        cart.write_save(data, now, step)
+    except realpak.Damaged:
+        raise
+    except PakError:
+        mark.unlink(missing_ok=True)
+        raise
+    remember(cart, data)
+    log(f"wrote the save of {cart.title} ({cart.id})")
+    return True
+
+
+def put_save(wanted, force=False, progress=None):
+    """This computer's save goes on the real cartridge."""
+    with realpak.connected() as cart:
+        same_game(cart, wanted)
+        rom = match_cart(cart.header)
+        if not rom:
+            raise PakError("This computer doesn't have this Game Boy game.")
+        return store_save(cart, our_save(*rom, cart.ram), force, progress)
+
+
+def copy_rom(wanted, progress=None):
+    """Copy the game itself from the real cartridge into the library."""
+    with realpak.connected() as cart:
+        same_game(cart, wanted)
+        data = cart.read_rom(step_counter(cart.rom_size, progress))
+        system = "gbc" if cart.color else "gb"
+        name = re.sub(r"[^A-Za-z0-9]+", " ", cart.title).strip().title() or "Game"
+        name += (" (Japan)" if cart.japan else "") + " (cartridge)"
+    dest, n = ROMS / system / f"{name}.{system}", 1
+    while dest.exists():
+        n += 1
+        dest = ROMS / system / f"{name} {n}.{system}"
+    write_atomic(dest, data)
+    log(f"copied {dest} from the real cartridge")
+    return str(dest)
+
+
+LIVE_MAX = 0x10000       # the N64 emulator scrambles the few bigger saves, such as the Game Boy Camera's
+
+
+def set_live(n64, on):
+    if on and not os.access(USERDATA / "system" / "scripts" / "transfer-pak", os.X_OK):
+        raise PakError("Live play needs a drive that can run scripts, and this one can't (exFAT or NTFS). "
+                       "Copying the save to and from the cartridge still works.")
+    with locked():
+        state = load_state()
+        link = state["links"][str(n64)]
+        link["live"] = bool(on)
+        link.pop("live_note", None)
+        save_state(state)
+
+
+def live_start(state, n64, link):
+    """Play live: bring in the real cartridge's save, and its game if another one is plugged in."""
+    link.pop("live_note", None)
+    link.pop("live_cart", None)
+    try:
+        with realpak.connected() as cart:
+            if cart.ram > LIVE_MAX:
+                raise PakError("The N64 emulator can't handle a save as big as this cartridge's.")
+            rom = match_cart(cart.header)
+            if not rom:
+                raise PakError("The real cartridge's game isn't on this computer yet, so it couldn't be used. Open Real cartridge to copy it.")
+            rule = n64_game(n64)["rule"]
+            if rom[0] != link["gb"] and not fits(rule, {"key": norm((gb_header(rom[0]) or {}).get("title", "") + " " + Path(rom[0]).stem)}):
+                raise PakError("The real cartridge doesn't work with this N64 game, so the one on this computer was used.")
+            seen = last_seen(cart)
+            data = cart.read_save(seen)
+            keep_dump(cart, data)
+            save = save_file(*rom)
+            ours = save.read_bytes()[:cart.ram] if save.exists() else b""
+            ahead = data == seen and ours != data and len(ours) == cart.ram and not blank(ours)
+            unfinished = (REAL / f"{cart.id}.unfinished").exists()
+            if not ahead and not unfinished:             # otherwise this computer is further, and the cartridge catches up at the end
+                check_cart_save(rom[0], data)
+                remember(cart, data)
+            if rom[0] != link["gb"]:
+                link = plug(state, n64, *rom)
+                link["before_live"] = conf_get(cart_key(n64))
+            if not ahead and not unfinished:
+                use_save(state, *rom, data)
+            link["live_cart"] = cart.id
+            log(f"live: {cart.title} for {n64}")
+    except (PakError, OSError) as e:
+        link["live_note"] = [False, "Last time wasn't live. " + (str(e) if isinstance(e, PakError) else "The drive refused something.")]
+        log(f"live start {n64}: {e}")
+    return link
+
+
+def live_stop(link):
+    """Play live: the save goes back on the real cartridge."""
+    wanted = link.pop("live_cart", None)
+    if not wanted:
+        return
+    try:
+        data = our_save(link["gb"], link["system"], link["ram"])
+        if (REAL / f"{wanted}.sav").read_bytes() == data and not (REAL / f"{wanted}.unfinished").exists():
+            link["live_note"] = [True, "Played live. The real cartridge is up to date."]
+            return
+        with realpak.connected() as cart:
+            same_game(cart, wanted)
+            store_save(cart, data)
+        link["live_note"] = [True, "Played live. Your progress is on the real cartridge."]
+    except (PakError, OSError) as e:
+        link["live_note"] = [False, "Your progress is safe here, but not on the real cartridge yet. Open Real cartridge and choose Put save on cartridge."]
+        log(f"live stop: {e}")
+
+
+# ---------------------------------------------------------------- moving Pokemon
+EMULATORS = {"retroarch", "mupen64plus", "mgba", "mgba-qt", "sameboy", "gambatte"}
+
+
+def game_running():
+    for comm in glob.glob("/proc/[0-9]*/comm"):
+        with contextlib.suppress(OSError):
+            if Path(comm).read_text().strip().lower() in EMULATORS:
+                return True
+    return False
+
+
+def open_pokemon(rom, system):
+    """One Pokemon game and its save, ready for the Move screen. None when it isn't one or has no usable save."""
+    info = gb_header(rom)
+    where = info and pokesave.layout(info["title"], info["japan"])
+    save = save_file(rom, system)
+    if not where or not save.is_file():
+        return None
+    data = save.read_bytes()
+    try:
+        parts = pokesave.Save(data, where)
+    except (pokesave.CantMove, IndexError) as e:
+        log(f"move: {save}: {e!r}")
+        return None
+    header = header_of(rom)
+    return {"path": str(rom), "system": system, "name": nice(rom), "where": where, "data": data, "save": parts,
+            "real": header is not None and (REAL / f"{hashlib.sha1(header).hexdigest()[:12]}.sav").exists()}
+
+
+def pokemon_games(gb):
+    games = [open_pokemon(x["path"], x["system"]) for x in gb if Path(x["path"]).suffix.lower() != ".7z"]
+    return [g for g in games if g]
+
+
+def move_pokemon(a, place, index, b, there, evolve=False):
+    """Move one Pokemon from game a to game b. Returns (a, b) as they are now."""
+    if game_running():
+        raise PakError("A game is still running. Save in the game, quit it, and then move Pokémon.")
+    with locked():
+        for g in (a, b):
+            if save_file(g["path"], g["system"]).read_bytes() != g["data"]:
+                raise PakError("One of the saves changed in the meantime. Open Move Pokémon again.")
+        try:
+            left, arrived, mon = pokesave.move(a["data"], a["where"], place, index, b["data"], b["where"], there, evolve)
+        except pokesave.CantMove as e:
+            raise PakError(str(e)) from None
+        state = load_state()
+        try:
+            use_save(state, b["path"], b["system"], arrived, "a Pokemon was moved")      # if the power fails in between, there are two, not none
+            use_save(state, a["path"], a["system"], left, "a Pokemon was moved")
+        except OSError:
+            for g in (b, a):
+                with contextlib.suppress(OSError):
+                    use_save(state, g["path"], g["system"], g["data"], "a move was undone")
+            raise
+        finally:
+            save_state(state)
+    log(f"moved {mon.kind} from {a['name']} {place} to {b['name']} {there}")
+    return open_pokemon(a["path"], a["system"]), open_pokemon(b["path"], b["system"])
+
+
+def moved():
+    """After the installer moved the app's folder here: fix the places that remember the old one."""
+    with locked():
+        state = load_state()
+        old, new = str(OLD_HOME) + "/", str(HOME) + "/"
+        for link in state["links"].values():
+            for key in ("cart", "good_copy"):
+                if str(link.get(key, "")).startswith(old):
+                    link[key] = new + link[key][len(old):]
+        save_state(state)
+    sync_all()
+
+
+def sync_all():
+    with locked():
+        state = load_state()
+        before = json.dumps(state)
+        for n64, link in state["links"].items():
+            try:
+                repair(n64, link)
+            except (PakError, OSError) as e:
+                log(f"sync {n64}: {e}")
+        if json.dumps(state) != before:
+            save_state(state)
+
+
+def es_started():
+    """When the running EmulationStation started, or None when it isn't running."""
+    try:
+        boot = next(int(line.split()[1]) for line in open("/proc/stat") if line.startswith("btime"))
+        for comm in glob.glob("/proc/[0-9]*/comm"):
+            with contextlib.suppress(OSError):
+                if Path(comm).read_text().strip() == "emulationstatio":  # the kernel cuts names at 15
+                    fields = Path(comm).with_name("stat").read_text().rsplit(")", 1)[1].split()
+                    return boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, StopIteration, ValueError):
+        pass
+    return None
+
+
+def needs_restart(state):
+    """EmulationStation reads a game's settings only when it starts."""
+    changed, started = state.get("restart"), es_started()
+    return bool(changed and started and started < changed) or menu_pending(state)
+
+
+def watch():
+    """For a userdata drive where Batocera can't run hook scripts."""
+    while True:
+        try:
+            sync_all()
+        except Exception as e:  # keep the service alive
+            log(f"watch: {e!r}")
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    try:
+        if cmd == "hook":
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))       # so that an adapter is always let go
+            hook(*args[:5])
+        elif cmd == "sync":
+            sync_all()
+        elif cmd == "menu-on":
+            menu_on("now" in args)
+        elif cmd == "reload":
+            reload_menu()
+        elif cmd == "moved":
+            moved()
+        elif cmd == "watch":
+            watch()
+        else:
+            print("usage: tpak.py {hook EVENT SYSTEM EMULATOR CORE ROM | sync | menu-on [now] | reload | moved | watch}")
+    except Exception as e:  # a hook must never stop a game from starting
+        log(f"{cmd}: {e!r}")
