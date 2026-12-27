@@ -8,8 +8,8 @@ straight back.
 
 ![The main screen](images/main.png)
 
-> **New and lightly tested.** The syncing has automated tests, but only on a simulated Batocera drive so far. Copy your
-> `saves` folder somewhere safe before you start.
+> **New and lightly tested.** The app and its menu option run on a real Batocera machine. Save syncing has so far
+> only been checked with automated tests on a simulated drive, so copy your `saves` folder somewhere safe before you start.
 
 ## Install
 
@@ -33,6 +33,10 @@ does the same. Your links, saves and backups are kept.
 2. Play either game from its usual menu.
 3. To swap cartridges later without the app, restart the menu once when the app offers to. From then on, the N64 game has
    **Game Boy Cartridge** in its Advanced Game Options.
+
+![Swapping the Game Boy cartridge in Pokémon Stadium's Advanced Game Options](images/menu.png)
+
+*The cartridge option in Batocera's own menu, on a real machine.*
 
 ### Controls
 
