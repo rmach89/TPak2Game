@@ -13,6 +13,7 @@ import contextlib
 import fcntl
 import glob
 import hashlib
+import io
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unicodedata
@@ -46,7 +48,7 @@ ROMS, SAVES = USERDATA / "roms", USERDATA / "saves"
 CONF = USERDATA / "system" / "batocera.conf"
 STATE, CARTS, BACKUPS = HOME / "state.json", HOME / "carts", HOME / "backups"
 PICTURES = HOME / "cartridges"
-LOG = HOME / "tpak2game.log"
+LOG = USERDATA / "system" / "logs" / "tpak2game.log"
 REAL = HOME / "real-cartridges"
 KEEP_BACKUPS = 20
 ARCHIVES = (".zip", ".7z")
@@ -92,7 +94,7 @@ N64_NAMES = re.compile(
 
 def log(msg):
     with contextlib.suppress(OSError):
-        HOME.mkdir(parents=True, exist_ok=True)
+        LOG.parent.mkdir(parents=True, exist_ok=True)
         if LOG.exists() and LOG.stat().st_size > 200_000:
             LOG.replace(LOG.with_suffix(".old"))
         with LOG.open("a", encoding="utf-8", errors="replace") as f:
@@ -900,6 +902,18 @@ def eject(n64):
     log(f"ejected from {n64}")
 
 
+def eject_all():
+    """Before uninstalling: undo everything that was done to the N64 games. Saves stay where they are."""
+    for n64 in list(load_state()["links"]):
+        try:
+            eject(n64)
+        except (PakError, OSError) as e:
+            log(f"eject {n64}: {e!r}")
+    left = list(load_state()["links"])
+    print(f"Took {'all' if not left else 'most'} Game Boy cartridges out of the N64 games.")
+    return not left
+
+
 def status(n64, link):
     """(ok, sentence) for the GUI."""
     if not Path(link["gb"]).exists():
@@ -1226,7 +1240,7 @@ LIVE_MAX = 0x10000       # the N64 emulator scrambles the few bigger saves, such
 
 
 def set_live(n64, on):
-    if on and not os.access(USERDATA / "system" / "scripts" / "transfer-pak", os.X_OK):
+    if on and not os.access(USERDATA / "system" / "scripts" / "tpak2game", os.X_OK):
         raise PakError("Live play needs a drive that can run scripts, and this one can't (exFAT or NTFS). "
                        "Copying the save to and from the cartridge still works.")
     with locked():
@@ -1355,6 +1369,70 @@ def move_pokemon(a, place, index, b, there, evolve=False):
     return open_pokemon(a["path"], a["system"]), open_pokemon(b["path"], b["system"])
 
 
+# ---------------------------------------------------------------- updates
+RELEASES = os.environ.get("TPAK_RELEASES", "https://github.com/rmach89/TPak2Game/releases/latest/download") + "/"
+HERE = Path(__file__).resolve().parent
+
+
+def version():
+    try:
+        return (HERE / "version.txt").read_text().strip()
+    except OSError:
+        return "0"
+
+
+def as_numbers(text):
+    return tuple(int(n) for n in text.split(".")) if re.fullmatch(r"\d+(\.\d+){1,3}", text) else ()
+
+
+def download(name, limit, timeout):
+    request = urllib.request.Request(RELEASES + name, headers={"User-Agent": "tpak2game/" + version()})
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        data = reply.read(limit + 1)
+    if len(data) > limit:
+        raise OSError("the download is too big")
+    return data
+
+
+def newer_version():
+    """The latest release's number when it's newer than this. Only for a copy installed from GitHub:
+    BUA and SBUA have their own Updater, and their add-ons must leave updating to it."""
+    try:
+        if (HERE / "installed-from").read_text().strip() != "github":
+            return None
+        latest = download("version.txt", 100, 8).decode("ascii").strip()
+    except (OSError, ValueError):
+        return None                                            # offline, or no release yet
+    return latest if as_numbers(latest) > as_numbers(version()) else None
+
+
+def update():
+    """Install the latest release over this one, with that release's own installer."""
+    try:
+        data = download("tpak2game.tar.gz", 30_000_000, 60)
+    except (OSError, ValueError) as e:
+        log(f"update: {e!r}")
+        raise PakError("The update couldn't be downloaded. Check that this computer is online.") from None
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                for item in archive:                           # plain files in our own folder, nothing else
+                    if item.isfile() and re.fullmatch(r"tpak2game/(app/)?[\w.-]+", item.name):
+                        dest = Path(folder) / item.name
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(archive.extractfile(item).read())
+            script = Path(folder) / "tpak2game" / "install.sh"
+            if not script.is_file():
+                raise tarfile.TarError("no installer in it")
+        except (tarfile.TarError, OSError, EOFError) as e:
+            log(f"update: {e!r}")
+            raise PakError("The update is damaged, so nothing was changed. Try again later.") from None
+        run = subprocess.run(["bash", str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log(f"update: {run.stdout.strip()[-500:]}")
+    if run.returncode:
+        raise PakError(f"The update couldn't be installed. Details are in {LOG}.")
+
+
 def moved():
     """After the installer moved the app's folder here: fix the places that remember the old one."""
     with locked():
@@ -1415,7 +1493,7 @@ if __name__ == "__main__":
     cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
     try:
         if cmd == "hook":
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))       # so that an adapter is always let go
+            signal.signal(signal.SIGTERM, lambda *_: None if realpak.writing else sys.exit(1))   # never halfway through a cartridge
             hook(*args[:5])
         elif cmd == "sync":
             sync_all()
@@ -1423,11 +1501,13 @@ if __name__ == "__main__":
             menu_on("now" in args)
         elif cmd == "reload":
             reload_menu()
+        elif cmd == "eject-all":
+            sys.exit(0 if eject_all() else 1)
         elif cmd == "moved":
             moved()
         elif cmd == "watch":
             watch()
         else:
-            print("usage: tpak.py {hook EVENT SYSTEM EMULATOR CORE ROM | sync | menu-on [now] | reload | moved | watch}")
+            print("usage: tpak.py {hook EVENT SYSTEM EMULATOR CORE ROM | sync | menu-on [now] | reload | eject-all | moved | watch}")
     except Exception as e:  # a hook must never stop a game from starting
         log(f"{cmd}: {e!r}")

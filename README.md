@@ -22,8 +22,10 @@ curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh | ba
 No SSH? Copy [`install.sh`](https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh) to `roms/ports`, update the
 game list and start **install** from Ports.
 
-It installs to `/userdata/system/add-ons/tpak2game`. After that TPak2Game is in the F1 menu, under Applications. Run it
-again to update: your links, saves and backups are kept.
+It installs to `/userdata/system/add-ons/tpak2game`. After that TPak2Game is in the F1 menu, under Applications. 
+
+**Updates:** when you open the app and a newer version is out, it offers to update itself. Running the install command again
+does the same. Your links, saves and backups are kept.
 
 ## Use
 
@@ -32,16 +34,24 @@ again to update: your links, saves and backups are kept.
 3. To swap cartridges later without the app, restart the menu once when the app offers to. From then on, the N64 game has
    **Game Boy Cartridge** in its Advanced Game Options.
 
-Works with a gamepad, a keyboard or a mouse.
+### Controls
+
+Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the **arrow keys** (not WASD).
 
 | Pad | Key | |
 |---|---|---|
-| Right / bottom button | Enter / Esc | Choose / go back |
-| Top button | Del | Eject; load or unload a cartridge in the list; get pictures in the guide (P) |
-| Left / right | ← → | Change region |
+| Up / down | ↑ ↓ | Move through the list |
+| Left / right | ← → | Change region (main screen and guide), switch sides (Move Pokémon), pick a button (pop-ups) |
+| Right button | Enter or Space | Choose |
+| Bottom button | Esc or Backspace | Go back |
+| Top button | Del | Eject; load or unload a cartridge in the list |
+| Top button | P | Get pictures (guide); switch to another game (Move Pokémon) |
+| Left button | A | Show all or only matching games in the cartridge list |
+| Left button | R | Restart the game menu, when the app offers it |
+| L1 / R1 | Page Up / Page Down | Jump through a long list; change box (Move Pokémon) |
+| L1 | M | Move Pokémon (from the main screen) |
 | Select | J | Show Japan-only games too |
-| Start | G | Game guide |
-| L1 | M | Move Pokémon |
+| Start | G | Game Guide |
 
 ## What it does
 
@@ -79,8 +89,9 @@ Transfer Pak:
 
 Older raphnet models and other brands can't reach the pak.
 
-> **Not tried with real hardware yet.** It has only been tested against simulated cartridges. Start with a cartridge whose
-> save you can afford to lose.
+> **Experimental: not tried with real hardware yet.** The developer doesn't own one of these adapters, so it has only been
+> tested against simulated cartridges. Start with a cartridge whose save you can afford to lose. If you have an adapter,
+> please [say how it went](https://github.com/rmach89/TPak2Game/issues).
 
 - **Copy save to computer** only reads the cartridge. The save that was on the computer goes to backups.
 - **Put save on cartridge** first copies the cartridge's own save to backups, then writes and checks the new one. It
@@ -137,22 +148,40 @@ replaces the N64 emulator list, the option is left out and you can still swap in
 
 ## Privacy
 
-The app goes online only when you choose **Get them** for cartridge pictures. It then sends the file name, size and
+When it opens, the app asks GitHub for the number of the latest version. GitHub sees your IP address and your version, like
+any download, and nothing else is sent. (A copy installed by BUA or SBUA doesn't ask; their Updater does that.)
+
+The only other time it goes online is when you choose **Get them** for cartridge pictures. It then sends the file name, size and
 checksums of the Transfer Pak games without a picture to ScreenScraper, through a small relay that holds the
 ScreenScraper login ([its code](https://github.com/rmach89/ps5bato/blob/main/relay/worker.js)).
 
 ## If something goes wrong
 
-The log is `/userdata/system/add-ons/tpak2game/tpak2game.log`, and backups are in `/userdata/system/add-ons/tpak2game/backups`.
+The log is `/userdata/system/logs/tpak2game.log`, and backups are in `/userdata/system/add-ons/tpak2game/backups`.
 Please attach the log when you [open an issue](https://github.com/rmach89/TPak2Game/issues).
 
-To remove the app, eject every cartridge, turn off the `transfer_pak` service in Batocera's settings, and delete
-`/userdata/system/add-ons/tpak2game`. Your saves stay where they are.
+## Remove
+
+```
+curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/uninstall.sh | bash
+```
+
+This takes every cartridge out, puts the N64 games' settings back and removes the app. Your game saves aren't touched, and the
+app's backups are kept. To delete those too, end the command with `| bash -s -- --all`.
 
 ## For developers
 
 Run `./install.sh` from a copy of this project on Batocera to install that copy. Tests: `python3 -m pytest tests`. The
 picture tests also need Node and `TPAK_WORKER=/path/to/relay/worker.js`.
+
+To publish a new version, raise the number in `app/version.txt` and push to `main`. GitHub then runs the tests and makes the
+release that `install.sh`, the app's update check, BUA and SBUA all download. If the app changed and the number didn't, the
+check fails to remind you.
+
+`bua/` holds the add-on for [BUA](https://github.com/batocera-unofficial-addons/batocera-unofficial-addons) and
+[SBUA](https://github.com/KevoBato/sbua). `python3 bua/make.py /path/to/their/repo` puts it into a local copy. It isn't in
+either of them yet.
+
 `TPAK_ES_LOADERS` can name programs that load the menu files with EmulationStation's own code.
 
 ## License and credits

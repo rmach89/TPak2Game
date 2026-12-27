@@ -50,7 +50,7 @@ def broken():
     d=bytearray(gen1()); d[0x2600]^=0x55; return bytes(d)
 def setup(t,monkeypatch,save,path=RED):
     c=Cart((t.U/path).read_bytes(),save); b=Bench(('n64',Pak(c))); plug_in(t.realpak,b,monkeypatch)
-    k=t.U/'system/scripts/transfer-pak'; k.write_text('#!/bin/bash\n'); k.chmod(0o755)
+    k=t.U/'system/scripts/tpak2game'; k.write_text('#!/bin/bash\n'); k.chmod(0o755)
     return c,b,t.look_at_cart()
 def test_there_and_back(t,monkeypatch):
     U=t.U; A=gen1(); mine=(U/RS).read_bytes(); c,b,i=setup(t,monkeypatch,A); t.insert(U/ST,U/RED,'gb')
@@ -123,7 +123,3 @@ def test_moved_folder(t):
     side=Path(str(U/ST)+'.gb')
     if side.is_symlink(): side.unlink(); side.symlink_to(l['cart'])
     t.moved(); assert side.read_bytes()[0x134:0x138]==b'POKE' and str(t.HOME) in t.load_state()['links'][str(U/ST)]['cart'] and not old.exists()
-def test_installer_names_every_file():
-    import re
-    root=Path(__file__).parent.parent; names=set(re.search(r'FILES="([^"]*)"',(root/'install.sh').read_text())[1].split())
-    assert names=={p.name for p in (root/'app').iterdir() if p.is_file()}

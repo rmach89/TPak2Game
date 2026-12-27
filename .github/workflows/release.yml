@@ -1,0 +1,38 @@
+# Tests every change. When app/version.txt has a new number, makes a release of it:
+# that is what install.sh, the app's own update check, BUA and SBUA download.
+name: Test and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pygame
+      - run: python -m pytest -q tests
+      - name: Release a new version
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(cat app/version.txt)"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            if ! git diff --quiet "$tag" -- app install.sh uninstall.sh; then
+              echo "::error::The app changed, but app/version.txt still says ${tag#v}. Raise it, or nobody gets the change."
+              exit 1
+            fi
+            echo "$tag is already released."
+            exit 0
+          fi
+          python release.py
+          gh release create "$tag" dist/tpak2game.tar.gz dist/version.txt --title "TPak2Game ${tag#v}" --generate-notes

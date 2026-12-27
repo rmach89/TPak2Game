@@ -64,7 +64,9 @@ class App:
         self.state = tpak.load_state()
         self.region, self.extras = self.state.get("region"), bool(self.state.get("japan_extras"))
         self.restart = False
-        self.running, self.dirty, self.result = True, True, None
+        self.running, self.dirty, self.result, self.worker = True, True, None, None
+        self.newer, self.again = None, False                  # a newer release; whether to open again after closing
+        threading.Thread(target=lambda: setattr(self, "newer", tpak.newer_version()), daemon=True).start()
         self.resize()
         self.job(self.load, self.offer_pictures)
 
@@ -122,7 +124,8 @@ class App:
                 error = f"Something unexpected went wrong. Details are in {tpak.LOG}."
             self.result = (error, done)
 
-        threading.Thread(target=run, daemon=True).start()
+        self.worker = threading.Thread(target=run)
+        self.worker.start()
 
     def finish_job(self):
         error, done = self.result
@@ -338,7 +341,8 @@ class App:
         info = self.real["info"]
         self.dialog = {
             "title": "Replace the save on the cartridge?", "sel": 1, "options": [("Replace it", lambda: self.put(False)), ("Cancel", None)],
-            "text": "This computer's save goes on the real cartridge. The cartridge's own save is copied to this computer first. "
+            "text": "Experimental: writing hasn't been tried on a real cartridge yet, so its save could be lost. "
+                    "The cartridge's own save is copied to this computer first. "
                     f"Don't touch the controller, pak or cable until it's done. Cartridge: {info['title']}."}
 
     def put(self, force):
@@ -391,7 +395,7 @@ class App:
         fits = not g["rule"] or any(x["path"] == info["rom"][0] and tpak.fits(g["rule"], x) and tpak.same_region(g["region"], x) for x in self.gb)
         self.dialog = {
             "title": "Play live from the cartridge?", "sel": 0, "options": [("Turn on", go), ("Cancel", None)],
-            "text": ("" if fits else f"{info['title']} probably won't work with this N64 game. ") +
+            "text": "Experimental: not tried with a real cartridge yet. " + ("" if fits else f"{info['title']} probably won't work with this N64 game. ") +
                     f"Each time {g['name']} starts, it uses the save on the real cartridge. When you quit, your progress is written back, "
                     "so leave everything plugged in until you're back in the menu. If nothing is connected, it uses the save on this computer."}
 
@@ -511,6 +515,25 @@ class App:
     def do_restart(self):
         self.after_closing(f"python3 '{tpak.__file__}' menu-on now; batocera-es-swissknife --restart")
         self.running = False
+
+    def offer_update(self):
+        """When a newer release was found, ask as soon as nothing else is on screen."""
+        if not self.newer or self.busy or self.dialog or self.picker or self.real or self.guide or self.mover:
+            return
+        new, self.newer = self.newer, None
+        if self.state.get("skip_update") == new:
+            return
+
+        def done():
+            self.again, self.running = True, False
+
+        self.dialog = {
+            "title": "Update TPak2Game?", "sel": 0,
+            "options": [("Update", lambda: self.job(tpak.update, done, "Updating...")), ("Later", None),
+                        ("Skip this one", lambda: tpak.set_options(skip_update=new))],
+            "text": f"Version {new} is out. You have {tpak.version()}. The app closes and opens again when it's done. "
+                    "Your links, saves and backups stay."}
+        self.dirty = True
 
     def offer_pictures(self):
         """Once, the first time some are missing."""
@@ -1199,7 +1222,7 @@ class App:
         def row(x, px, y, w):
             if x is REAL:
                 self.text("Real cartridge", px, y + 7, 17, YELLOW, True, w=w)
-                self.text("Read it, write to it or play live. Needs a raphnet adapter.", px, y + 29, 12, INK, w=w)
+                self.text("Experimental. Read it, write to it or play live. Needs a raphnet adapter.", px, y + 29, 12, INK, w=w)
                 return
             if link:
                 self.tick(px, y + 14, x["path"] in link.get("loaded", ()), 23)
@@ -1259,7 +1282,7 @@ class App:
                 ty = self.para("This cartridge doesn't keep a save, so there is nothing to copy.", tx, ty, tw, 15, INK) + 8
             ty = self.para("The controller stops working while the cartridge is being read or written. That's normal.", tx, ty, tw, 14, INK) + 8
             if info["ram"]:
-                ty = self.para("The first time, try a cartridge whose save you can afford to lose.", tx, ty, tw, 14, ORANGE) + 8
+                ty = self.para("Experimental: this hasn't been tried with a real cartridge yet. Start with one whose save you can afford to lose.", tx, ty, tw, 14, ORANGE) + 8
             firmware = f", firmware {info['firmware']}" if info["firmware"] else ""
             self.para(info["adapter"] + firmware, tx, ty, tw, 12)
         elif p["problem"]:
@@ -1452,6 +1475,7 @@ def main():
             app.act(a)
         if app.result:
             app.finish_job()
+        app.offer_update()
         if app.toast and time.time() > app.toast_until:
             app.toast, app.dirty = None, True
         if app.dirty:
@@ -1460,7 +1484,15 @@ def main():
         else:
             app.animate()
         clock.tick(30)
+    if app.cancel:
+        app.cancel.set()
+    if app.worker and app.worker.is_alive():                   # closed from outside: let a save finish first
+        app.busy = "Finishing..."
+        app.draw()
+        app.worker.join()
     pygame.quit()
+    if app.again:
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
     if tpak.load_state().get("reload"):
         App.after_closing(f"python3 '{tpak.__file__}' reload")
 

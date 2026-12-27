@@ -1,16 +1,17 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Installs or updates TPak2Game on Batocera:
+# Installs or updates TPak2Game on Batocera, from its latest release:
 #   curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh | bash
 # or put this file in roms/ports and start it from Ports.
 # Links, saves, settings and backups are kept when it's run again.
 
-REPO=https://github.com/rmach89/TPak2Game/archive/refs/heads/main.tar.gz
+RELEASE=https://github.com/rmach89/TPak2Game/releases/latest/download/tpak2game.tar.gz
+NEWEST=https://github.com/rmach89/TPak2Game/archive/refs/heads/main.tar.gz
 SYSTEM=/userdata/system
 APP=$SYSTEM/add-ons/tpak2game
 OLD=$SYSTEM/transfer-pak                 # where versions before the move lived
-SERVICE=$SYSTEM/services/transfer_pak
-FILES="tpak.py realpak.py pokesave.py pokedata.py n64db.py guide.py esmenu.py app.py hook.sh run.sh service.sh transfer-pak.desktop title.ttf title-font-license.txt icon.png"
+SERVICE=$SYSTEM/services/tpak2game
+LOGS=$SYSTEM/logs
 
 fail() {
     echo "TPak2Game was not installed: $1" >&2
@@ -19,43 +20,60 @@ fail() {
 
 main() {
     [ -d "$SYSTEM" ] || fail "this isn't Batocera."
+    for tool in python3 tar curl batocera-services; do
+        command -v "$tool" >/dev/null || fail "$tool is missing on this system."
+    done
+    python3 -c "import pygame" >/dev/null 2>&1 || fail "this Batocera version has no pygame, which the app needs."
     TMP=$(mktemp -d) || fail "no room for temporary files."
     trap 'rm -rf "$TMP"' EXIT
 
     HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd)
     if [ -f "$HERE/app/tpak.py" ]; then
-        FROM=$HERE/app                   # started from a downloaded copy of the whole project
+        FROM=$HERE/app                   # started from an unpacked release or a copy of the project
     else
         echo "Downloading TPak2Game..."
-        curl -fsSL --retry 2 -o "$TMP/tpak2game.tar.gz" "$REPO" || fail "the download didn't work. Check the internet connection."
+        curl -fsSL --retry 2 -o "$TMP/tpak2game.tar.gz" "$RELEASE" \
+            || curl -fsSL --retry 2 -o "$TMP/tpak2game.tar.gz" "$NEWEST" \
+            || fail "the download didn't work. Check the internet connection."
         tar -xzf "$TMP/tpak2game.tar.gz" -C "$TMP" || fail "the download is damaged. Try again."
         FROM=$(echo "$TMP"/*/app)
     fi
-    for f in $FILES; do
+    for f in tpak.py app.py hook.sh run.sh service.sh version.txt; do
         [ -s "$FROM/$f" ] || fail "$f is missing from the download."
     done
+    python3 - "$FROM" <<'CHECK' || fail "the download is damaged. Try again."
+import pathlib, sys
+for path in pathlib.Path(sys.argv[1]).glob("*.py"):
+    compile(path.read_bytes(), str(path), "exec")
+CHECK
 
     # Earlier versions lived in another folder: move everything over once.
     MOVED=
     if [ -f "$OLD/tpak.py" ] && [ ! -e "$APP" ]; then
-        [ -f "$SERVICE" ] && bash "$SERVICE" stop
         mkdir -p "$(dirname "$APP")"
         mv "$OLD" "$APP" || fail "the older version couldn't be moved."
-        [ -f "$APP/transfer-pak.log" ] && mv "$APP/transfer-pak.log" "$APP/tpak2game.log"
         MOVED=1
     fi
+    mkdir -p "$LOGS"
+    for f in transfer-pak.log tpak2game.log; do
+        [ -f "$APP/$f" ] && mv "$APP/$f" "$LOGS/tpak2game.log"
+    done
+    rm -f "$APP/transfer-pak.desktop"
 
     mkdir -p "$APP" "$(dirname "$SERVICE")" || fail "the folder couldn't be made."
-    for f in $FILES; do
-        cp "$FROM/$f" "$APP/$f.new" && mv "$APP/$f.new" "$APP/$f" || fail "$f couldn't be written. Is the drive full?"
+    for f in "$FROM"/*; do
+        [ -f "$f" ] || continue
+        n=${f##*/}
+        cp "$f" "$APP/$n.new" && mv "$APP/$n.new" "$APP/$n" || fail "$n couldn't be written. Is the drive full?"
     done
+    echo github > "$APP/installed-from"  # so the app looks for updates itself
     cp "$APP/service.sh" "$SERVICE" || fail "the service couldn't be written."
     chmod +x "$APP/hook.sh" "$APP/run.sh" "$SERVICE" 2>/dev/null
 
     [ -n "$MOVED" ] && python3 "$APP/tpak.py" moved
-    batocera-services enable transfer_pak
-    batocera-services start transfer_pak
-    echo "TPak2Game is installed. Press F1 in the menu, then open it under Applications."
+    batocera-services enable tpak2game
+    batocera-services start tpak2game
+    echo "TPak2Game $(cat "$APP/version.txt") is installed. Press F1 in the menu, then open it under Applications."
 
     case "$HERE" in
         */roms/ports) bash "$APP/run.sh" ;;      # started from the menu: open it right away

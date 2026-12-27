@@ -24,6 +24,7 @@ PRODUCTS = {
     **dict.fromkeys((*range(0x3B, 0x3E), 0x63, 0x64, 0x65, 0x68, 0x93, 0x94, 0x95, 0x98), 2),
 }
 OLD_PRODUCTS = {0x01, 0x04, 0x0B, 0x0C, 0x0D, 0x0F}      # first and second generation: no raw commands
+writing = False                                          # a save is being written: don't stop now
 SYS, DEV = "/sys/class/hidraw", "/dev"
 
 RAW, SUSPEND, VERSION = 0x80, 0x03, 0x04                 # adapter requests
@@ -322,6 +323,14 @@ class Cartridge:
 
     def write_save(self, new, current, step=None):
         """Replace the save, given what the cartridge holds now. On any trouble the old one goes back."""
+        global writing
+        writing = True
+        try:
+            self._replace_save(new, current, step)
+        finally:
+            writing = False
+
+    def _replace_save(self, new, current, step):
         new = self.tidy(new)
         if len(new) != self.ram or len(current) != self.ram:
             raise PakError("This save is the wrong size for the cartridge.")

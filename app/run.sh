@@ -5,4 +5,7 @@ if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ] && command -v getLocalXDisplay
     DISPLAY=$(getLocalXDisplay)
     export DISPLAY
 fi
-cd /userdata/system/add-ons/tpak2game && exec python3 app.py 2>>tpak2game.log
+APP=/userdata/system/add-ons/tpak2game
+LOG=/userdata/system/logs/tpak2game.log
+mkdir -p "${LOG%/*}"
+cd "$APP" && exec python3 "$APP/app.py" 2>>"$LOG"
