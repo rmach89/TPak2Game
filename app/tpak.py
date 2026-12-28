@@ -855,8 +855,8 @@ def toggle_loaded(n64, gb):
         state = load_state()
         link = state["links"][str(n64)]
         gb = str(gb)
-        if gb == link["gb"]:
-            raise PakError("This cartridge is in the pak now. Plug in another one first, or eject it.")
+        if gb == link["gb"] or any(gb == cart["gb"] for cart in carts_in(link).values()):
+            raise PakError("This cartridge is in a pak now. Plug in another one first, or take it out.")
         if gb in link["loaded"]:
             link["loaded"].remove(gb)
             if gb not in link["known"]:

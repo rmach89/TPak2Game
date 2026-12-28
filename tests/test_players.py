@@ -141,3 +141,13 @@ def test_emulationstation_reads_it(m,loader):
     assert [x[3] for x in f][:4]==['tpak_cartridge','tpak_cartridge2','tpak_cartridge3','tpak_cartridge4']
     assert f[1][7:]==['NONE=none']+[f'Pokemon Blue ({w})='+t.esmenu.cart_id(t.U/f'roms/gb/Pokemon Blue ({w}).gb') for w in ('Page','Rick')]
     cmd=next(l for l in out if l.startswith('CORE') and CORE in l); assert f"$(ls '{t.HOME}/tpak.py' >/dev/null 2>&1 && echo python3 '{t.HOME}/tpak.py' launch) emulatorlauncher" in cmd
+def test_pad_buttons_from_batocera(t,tmp_path,monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER','dummy'); import app,pygame
+    from types import SimpleNamespace as O
+    f=tmp_path/'es_input.cfg'; f.write_text('<inputList><inputConfig type="keyboard" deviceName="Keyboard" deviceGUID="-1"/><inputConfig type="joystick" deviceName="X" deviceGUID="050000005e0400008e02000000000000">'+''.join(f'<input name="{n}" type="button" id="{i}" value="1"/>' for n,i in dict(b=0,a=1,x=4,y=3,select=10,start=11,pageup=6).items())+'<input name="up" type="hat" id="0" value="1"/><input name="left" type="hat" id="0" value="8"/><input name="l2" type="axis" id="5" value="1"/></inputConfig></inputList>')
+    monkeypatch.setattr(app.Pads,'FILES',(str(tmp_path/'none'),str(f))); m=app.Pads.batocera_map('0500abcd5e0400008e02000000000000')
+    assert m[('button',4)]=='eject' and m[('button',3)]=='alt' and m[('hat',8)]=='left' and app.Pads.batocera_map('0300'+'0'*28) is None
+    p=app.Pads.__new__(app.Pads); p.open={7:(None,False)}; p.maps={7:m}; p.held=None; p.axes={}; J=pygame
+    assert p.handle(O(type=J.JOYBUTTONDOWN,button=4,instance_id=7))=='eject' and p.handle(O(type=J.JOYBUTTONDOWN,button=0,instance_id=7))=='back' and p.handle(O(type=J.JOYBUTTONDOWN,button=2,instance_id=7)) is None
+    assert p.handle(O(type=J.JOYHATMOTION,value=(0,1),instance_id=7))=='up' and p.held=='up' and p.handle(O(type=J.JOYHATMOTION,value=(0,0),instance_id=7)) is None and not p.held
+    p.maps={}; assert p.handle(O(type=J.JOYBUTTONDOWN,button=3,instance_id=7))=='eject'

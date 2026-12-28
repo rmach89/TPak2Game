@@ -74,13 +74,13 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 | Left / right | ← → | Change region (main screen and guide), change player (cartridge list), switch sides (Move Pokémon), pick a button (pop-ups) |
 | Right button | Enter or Space | Choose |
 | Bottom button | Esc or Backspace | Go back |
-| Top button | Del | Eject; load or unload a cartridge in the list |
+| Top button | Del | Eject; in the cartridge list, take out the selected player's cartridge |
 | Top button | P | Get pictures (guide); switch to another game (Move Pokémon) |
 | Left button | A | Show all or only matching games in the cartridge list |
 | Left button | R | Restart the game menu, when the app offers it |
 | L1 / R1 | Page Up / Page Down | Jump through a long list; change box (Move Pokémon) |
 | L1 | M | Move Pokémon (from the main screen) |
-| Select | J | Show Japan-only games too |
+| Select | J | Show Japan-only games too; load or unload a cartridge in the list |
 | Start | G | Game Guide |
 
 ## What it does

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -279,10 +280,6 @@ class App:
         g, x = p["game"], p["items"][p["sel"]] if p["items"] else None
         if x is None or x in (REAL, NONE) or g["path"] not in self.state["links"]:
             return
-        n, now = p["player"], self.cart_of(p["player"])
-        if p["several"] and now and now["gb"] == x["path"]:
-            self.take_out(g, n)
-            return
         self.job(lambda: tpak.toggle_loaded(g["path"], x["path"]), lambda: None, "One moment...")
 
     def inserted(self, g, x):
@@ -444,13 +441,15 @@ class App:
                            "options": [(f"Player {n}", lambda n=n: self.take_out(g, n)) for n in players] + [("All", everyone)]}
 
     def take_out(self, g, player):
+        many = self.several(g)
+
         def done():
             p = self.picker
             if p and not self.several(g):                      # that was the last one
                 self.picker = None
             elif p:
                 self.show_player(p["player"])
-            self.say(f"Player {player}'s cartridge is out. The save is untouched.")
+            self.say(f"Player {player}'s cartridge is out. The save is untouched." if many else "Cartridge removed. Your save is untouched.")
 
         self.job(lambda: tpak.eject_player(g["path"], player), done, "Ejecting...")
 
@@ -666,6 +665,9 @@ class App:
             elif a in ("left", "right") and self.picker["several"]:
                 self.show_player((self.picker["player"] - 1 + (1 if a == "right" else -1)) % 4 + 1)
             elif a == "eject":
+                if self.cart_of(self.picker["player"]):
+                    self.take_out(self.picker["game"], self.picker["player"])
+            elif a == "japan":
                 self.toggle_cart()
             elif a == "alt" and self.gb:
                 self.toggle_all()
@@ -1331,10 +1333,11 @@ class App:
         x = p["items"][p["sel"]] if p["items"] else None
         real, none = x is REAL, x is NONE
         hints = [("e", "Enter", "Open" if real else "Take out" if none else "Plug in", "ok")]
-        if link and x and not real and not none:
-            path, now = p["items"][p["sel"]]["path"], self.cart_of(p["player"])
-            out = p["several"] and now and now["gb"] == path
-            hints.append(("n", "Del", "Take out" if out else "Unload" if path in link.get("loaded", ()) else "Load", "eject"))
+        now = self.cart_of(p["player"])
+        if now and not none:
+            hints.append(("n", "Del", f"Take out player {p['player']}'s" if p["several"] and self.W > 900 else "Take out", "eject"))
+        if link and x and not real and not none and x["path"] not in [c["gb"] for c in tpak.carts_in(link).values()]:
+            hints.append(("SELECT", "J", "Unload" if x["path"] in link.get("loaded", ()) else "Load", "japan"))
         if self.gb:
             hints.append(("w", "A", "Show matching" if p["all"] else "Show all", "alt"))
         if not [i for i in p["items"] if i not in (REAL, NONE)]:                               # nothing fits: say what would
@@ -1479,19 +1482,54 @@ class Pads:
         controller.init()
         pygame.joystick.init()
         self.held, self.next = None, 0
-        self.axes = {}
+        self.axes, self.maps, self.noted = {}, {}, set()
+
+    # What Batocera calls the buttons when someone sets a pad up: by position, "b" is the bottom one
+    NAMES = {"b": "back", "a": "ok", "y": "alt", "x": "eject", "pageup": "l1", "pagedown": "pgdn", "select": "japan", "start": "guide",
+             "up": "up", "down": "down", "left": "left", "right": "right"}
+    FILES = ("/tmp/es_input_players.cfg", str(tpak.USERDATA / "system/configs/emulationstation/es_input.cfg"),
+             "/usr/share/emulationstation/es_input.cfg")
+
+    @classmethod
+    def batocera_map(cls, guid):
+        """{("button", number) or ("hat", value): action} as this pad is set up in Batocera, or None."""
+        plain = lambda text: text[:4] + "0000" + text[8:]      # newer SDL puts a checksum of the name in there
+        for file in cls.FILES:
+            try:
+                configs = list(ET.parse(file).getroot().iter("inputConfig"))
+            except (OSError, ET.ParseError):
+                continue
+            for config in configs:
+                if plain(config.get("deviceGUID", "")) != plain(guid):
+                    continue
+                found = {}
+                for item in config.iter("input"):
+                    action, kind = cls.NAMES.get(item.get("name")), item.get("type")
+                    if action and kind in ("button", "hat"):
+                        found[kind, int(item.get("id" if kind == "button" else "value", -1))] = action
+                if {"ok", "back"} <= set(found.values()):
+                    return found
+        return None
 
     def add(self, index):
         try:
             js = pygame.joystick.Joystick(index)
-            mapped = self.lib.is_controller(index)
+            own = self.batocera_map(js.get_guid())
+            mapped = not own and self.lib.is_controller(index)
             pad = self.lib.Controller(index) if mapped else js
             self.open[js.get_instance_id()] = (pad, mapped)
-        except pygame.error as e:
+            self.maps[js.get_instance_id()] = own
+            if js.get_guid() not in self.noted:
+                self.noted.add(js.get_guid())
+                tpak.log(f"pad: {js.get_name()} {js.get_guid()}, buttons from {'Batocera' if own else 'SDL' if mapped else 'a guess'}")
+        except (pygame.error, ValueError, AttributeError) as e:
             tpak.log(f"pad {index}: {e}")
 
     def mapped(self, e):
         return self.open.get(e.instance_id, (None, False))[1]
+
+    def own(self, e):
+        return self.maps.get(e.instance_id)
 
     def handle(self, e):
         if e.type == pygame.JOYDEVICEADDED:
@@ -1499,6 +1537,13 @@ class Pads:
         elif e.type == pygame.JOYDEVICEREMOVED:
             self.open.pop(e.instance_id, None)
             self.held = None
+        elif e.type == pygame.JOYBUTTONDOWN and self.own(e):
+            return self.press(self.own(e).get(("button", e.button)))
+        elif e.type == pygame.JOYBUTTONUP and self.own(e):
+            self.held = None
+        elif e.type == pygame.JOYHATMOTION and self.own(e):
+            x, y = e.value
+            return self.press(self.own(e).get(("hat", {(0, 1): 1, (1, 0): 2, (0, -1): 4, (-1, 0): 8}.get((x, y)))))
         elif e.type == pygame.CONTROLLERBUTTONDOWN:
             return self.press(self.BUTTONS.get(e.button))
         elif e.type == pygame.CONTROLLERBUTTONUP:
