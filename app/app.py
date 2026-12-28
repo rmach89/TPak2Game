@@ -19,6 +19,7 @@ import pygame.gfxdraw  # noqa: E402
 import guide  # noqa: E402
 import pokesave  # noqa: E402
 import realpak  # noqa: E402
+import report  # noqa: E402
 import tpak  # noqa: E402
 
 INK, MUTED, DARK, EDGE = (255, 255, 255), (188, 200, 240), (26, 20, 56), (12, 10, 38)
@@ -35,6 +36,7 @@ POKEMON_SHELLS = (   # words in the name, plastic, label, see-through
 REAL = {"real": True, "path": "", "name": "Real cartridge", "system": ""}      # first row of every cartridge list
 NONE = {"none": True, "path": "", "name": "No cartridge", "system": ""}        # first row of a player's list
 LIT = {"e": BLUE, "s": GREEN, "n": YELLOW, "w": YELLOW}
+LETTERS = ("1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.?")       # the on-screen keyboard; Space, Delete and Done below it
 TITLE_FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "title.ttf")
 FONT_DIRS = ("/usr/share/fonts/dejavu", "/usr/share/fonts/truetype/dejavu")
 
@@ -63,6 +65,7 @@ class App:
         self.guide = None       # {"items", "sel", "top"}
         self.mover = None       # {"games", "sides": [{"game", "place", "sel", "top"}] * 2, "side"}
         self.real = None        # {"game", "info" or "problem", "items": [(label, line, fn)], "sel", "top"}
+        self.report = None      # {"step": "pick", "write" or "check", "items", "sel", "top", "text", "key", "found", "lines", "at"}
         self.state = tpak.load_state()
         self.region, self.extras = self.state.get("region"), bool(self.state.get("japan_extras"))
         self.restart = False
@@ -453,6 +456,139 @@ class App:
 
         self.job(lambda: tpak.eject_player(g["path"], player), done, "Ejecting...")
 
+    # ------------------------------------------------------------- report a problem
+    def type_letter(self, letter):
+        """One letter, or None to delete the last."""
+        p = self.report
+        if letter is None:
+            p["text"] = p["text"][:-1]
+        elif len(p["text"]) < report.MAX_DETAILS:
+            start = not p["text"].strip() or p["text"].rstrip()[-1] in ".?" and p["text"][-1] == " "
+            p["text"] += letter.upper() if start else letter
+        self.dirty = True
+
+    def typed(self, e):
+        """A key on a real keyboard while writing."""
+        if e.key == pygame.K_ESCAPE:
+            self.act("back")
+        elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.check_report()
+        elif e.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
+            self.type_letter(None)
+        elif e.unicode and e.unicode.isprintable():
+            self.type_letter(e.unicode)
+
+    def press_key(self, row, col):
+        self.report["key"] = [row, col]
+        if row < len(LETTERS):
+            self.type_letter(LETTERS[row][col])
+        else:
+            (lambda: self.type_letter(" "), lambda: self.type_letter(None), self.check_report)[col]()
+
+    def report_act(self, a):
+        p = self.report
+        if p["step"] == "write":
+            row, col = p["key"]
+            if a in ("up", "down"):
+                new = (row + (1 if a == "down" else -1)) % (len(LETTERS) + 1)
+                if new == len(LETTERS):                        # ten letters above three wide keys
+                    col = 0 if col < 4 else 1 if col < 7 else 2
+                elif row == len(LETTERS):
+                    col = (1, 5, 8)[col]
+                p["key"] = [new, col]
+            elif a in ("left", "right"):
+                n = 3 if row == len(LETTERS) else len(LETTERS[row])
+                p["key"][1] = (col + (1 if a == "right" else -1)) % n
+            elif a == "ok":
+                self.press_key(row, col)
+            elif a == "alt":
+                self.type_letter(" ")
+            elif a == "eject":
+                self.type_letter(None)
+            elif a == "guide":
+                self.check_report()
+            elif a == "back":
+                p["step"] = "pick"
+        elif a in ("up", "down", "pgup", "pgdn"):
+            p["at"] = max(0, min(max(0, len(p["lines"]) - p["fits"]), p["at"] + {"up": -3, "down": 3, "pgup": -p["fits"], "pgdn": p["fits"]}[a]))
+        elif a == "ok":
+            self.send_report()
+        elif a == "back":
+            p["step"] = "write"
+
+    def check_report(self):
+        """Show all that will be sent, before anything is."""
+        p, got = self.report, {}
+
+        def done():
+            details = report.hide_private(p["text"].strip(), report.private_values())
+            p.update(step="check", found=got["found"], at=0, fits=1, wrapped=None,
+                     whole=report.preview(p["items"][p["sel"]][0], details, got["found"]))
+            p["lines"] = p["whole"].splitlines()
+        self.job(lambda: got.update(found=report.collect()), done, "Collecting the logs...")
+
+    def send_report(self):
+        p, got = self.report, {}
+
+        def done():
+            self.report = None
+            number, _ = got["issue"]
+            self.tell("Thank you", f"Your report is number {number}. Follow it, or add to it, at {report.ISSUES}/{number}")
+        self.job(lambda: got.update(issue=report.send(p["items"][p["sel"]][0], p["text"].strip(), p["found"])), done, "Sending...")
+
+    def draw_report(self):
+        p = self.report
+        self.logo("Report a Problem", 22, 10, 38 if self.W > 800 else 32)
+        name = p["items"][p["sel"]][0]
+        if p["step"] == "pick":
+            self.text("What's wrong? You see everything before it's sent.", 28, 62, 15, INK, w=self.W - 56)
+
+            def row(item, x, y, w):
+                self.text(item[0], x, y + 7, 17, INK, True, w=w)
+                self.text(item[1], x, y + 29, 12, MUTED, w=w)
+
+            def click(i):
+                if i == p["sel"]:
+                    self.act("ok")
+                p["sel"] = i
+            p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 92, self.W - 64, self.H - 150, row, click)
+            self.hints([("e", "Enter", "Next", "ok"), ("s", "Esc", "Back", "back")])
+        elif p["step"] == "write":
+            self.text(f"{name}. What happened, and in which game?", 28, 62, 15, INK, w=self.W - 56)
+            keys = min(250, self.H - 260)
+            self.plate(WELL, 24, 90, self.W - 48, self.H - keys - 160, 14, raised=False)
+            n = max(1, int((self.H - keys - 180) / 23))
+            lines = self.wrap(p["text"] + "|", 16, self.W - 90)[-n:] if p["text"] else ["You can leave this empty."]
+            for i, line in enumerate(lines):
+                self.text(line, 44, 100 + i * 23, 16, INK if p["text"] else MUTED)
+            w, h, y = (self.W - 48) / 10, keys / 5, self.H - keys - 62
+            for row, letters in enumerate(LETTERS):
+                for col, letter in enumerate(letters):
+                    self.key(letter, 24 + col * w, y + row * h, w, h, row, col)
+            for col, word in enumerate(("Space", "Delete", "Done")):
+                self.key(word, 24 + col * w * 10 / 3, y + 4 * h, w * 10 / 3, h, 4, col)
+            self.hints([("e", "", "Press", "ok"), ("w", "", "Space", "alt"), ("n", "", "Delete", "eject"), ("START", "Enter", "Done", "guide"),
+                        ("s", "Esc", "Back", "back")])
+        else:
+            self.para("This becomes public on GitHub, where anyone can read it. Logins and addresses are hidden, but names in your "
+                      "game files aren't.", 28, 58, self.W - 56, 14, ORANGE)
+            y = 104
+            self.plate(WELL, 24, y, self.W - 48, self.H - y - 62, 14, raised=False)
+            if p["wrapped"] != self.s:                         # long lines go on below, at this window's size
+                n = max(20, int((self.W - 90) / self.width("n", 11)))
+                p["lines"] = [line[i:i + n] for line in p["whole"].splitlines() for i in range(0, max(1, len(line)), n)]
+                p["wrapped"] = self.s
+            p["fits"] = max(1, int((self.H - y - 82) / 16))
+            for i, line in enumerate(p["lines"][p["at"]:p["at"] + p["fits"]]):
+                self.text(line.replace("\t", "  "), 42, y + 9 + i * 16, 11, INK, shadow=False, w=self.W - 84)
+            self.hints([("e", "Enter", "Send", "ok"), ("L1", "PgUp", "", "pgup"), ("R1", "PgDn", "Read on", "pgdn"), ("s", "Esc", "Back", "back")])
+
+    def key(self, label, x, y, w, h, row, col):
+        on = self.report["key"] == [row, col]
+        rc = self.plate(BLUE if on else GREEN if label == "Done" else PANEL, x + 2, y + 2, w - 4, h - 4, 9, edge=YELLOW if on else None, border=3)
+        self.text(label, x + w / 2, y + h / 2 - 12, 17, INK, True, align="center")
+        self.buttons.append((rc, lambda: self.press_key(row, col)))
+
     # ------------------------------------------------------------- moving Pokemon
     def open_mover(self):
         found = {}
@@ -566,7 +702,7 @@ class App:
 
     def offer_update(self):
         """When a newer release was found, ask as soon as nothing else is on screen."""
-        if not self.newer or self.busy or self.dialog or self.picker or self.real or self.guide or self.mover:
+        if not self.newer or self.busy or self.dialog or self.picker or self.real or self.guide or self.mover or self.report:
             return
         new, self.newer = self.newer, None
         if self.state.get("skip_update") == new:
@@ -642,12 +778,16 @@ class App:
                 if fn:
                     fn()
             return
-        if a == "l1":                                          # a pad's left shoulder button
-            a = "pgup" if self.picker or self.real or self.guide or self.mover else "move"
+        if a in ("l1", "r1"):                                  # a pad's shoulder buttons
+            inside = self.picker or self.real or self.guide or self.mover or self.report
+            a = ("pgup" if a == "l1" else "pgdn") if inside else "move" if a == "l1" else "report"
+        if self.report and self.report["step"] != "pick":
+            self.report_act(a)
+            return
         if self.mover:
             self.mover_act(a)
             return
-        view = self.picker or self.real or self.guide
+        view = self.picker or self.real or self.guide or self.report
         items = view["items"] if view else self.n64
         step = {"up": -1, "down": 1, "pgup": -8, "pgdn": 8}.get(a)
         if step and items:
@@ -676,6 +816,11 @@ class App:
                 items[view["sel"]][2]()
             elif a == "back":
                 self.real = None
+        elif self.report:
+            if a == "ok":
+                self.report["step"] = "write"
+            elif a == "back":
+                self.report = None
         elif a in ("left", "right"):
             self.set_region(-1 if a == "left" else 1)
         elif a == "japan":
@@ -691,6 +836,8 @@ class App:
             self.open_guide()
         elif a == "move":
             self.open_mover()
+        elif a == "report":
+            self.report = {"step": "pick", "items": report.PROBLEMS, "sel": 0, "top": 0, "text": "", "key": [1, 0]}
         elif a == "ok":
             self.choose()
         elif a == "eject":
@@ -1128,6 +1275,8 @@ class App:
             self.draw_real()
         elif self.guide:
             self.draw_guide()
+        elif self.report:
+            self.draw_report()
         else:
             self.draw_home()
         if self.toast:  # takes the place of the hints for a moment
@@ -1170,7 +1319,7 @@ class App:
                     text = "You have Transfer Pak games from another region. Press left or right to change the region."
                 self.text(title, self.W / 2, y + 98, 25, YELLOW, True, align="center")
                 self.para(text, self.W / 2 - 260, y + 148, 520, 16, INK, "center")
-            self.hints([("START", "G", "Guide", "guide"), ("s", "Esc", "Close", "back")])
+            self.hints([("START", "G", "Guide", "guide"), ("R1", "B", "Report a problem", "report"), ("s", "Esc", "Close", "back")])
             return
         lw = (self.W - 48) * .4
         links = self.state["links"]
@@ -1196,7 +1345,8 @@ class App:
             hints.append(("n", "Del", "Eject", "eject"))
         if self.restart:
             hints.append(("w", "R", "Restart", "alt"))
-        hints += [("START", "G", "Guide", "guide"), ("L1", "M", "Move Pokémon" if self.W > 900 else "Move", "move")]
+        hints += [("START", "G", "Guide", "guide"), ("L1", "M", "Move Pokémon" if self.W > 900 and not self.restart else "Move", "move"),
+                  ("R1", "B", "Report", "report")]
         self.hints(hints + [("s", "Esc", "Close", "back")])
 
     def draw_mover(self):
@@ -1472,9 +1622,9 @@ class App:
 
 class Pads:
     """Gamepads through SDL's mapping database, by position rather than letter."""
-    BUTTONS = {0: "back", 1: "ok", 2: "alt", 3: "eject", 9: "l1", 10: "pgdn", 11: "up", 12: "down", 13: "left", 14: "right",
+    BUTTONS = {0: "back", 1: "ok", 2: "alt", 3: "eject", 9: "l1", 10: "r1", 11: "up", 12: "down", 13: "left", 14: "right",
                4: "japan", 6: "guide"}
-    PLAIN = {0: "back", 1: "ok", 2: "alt", 3: "eject", 4: "l1", 5: "pgdn", 6: "japan", 7: "guide"}
+    PLAIN = {0: "back", 1: "ok", 2: "alt", 3: "eject", 4: "l1", 5: "r1", 6: "japan", 7: "guide"}
 
     def __init__(self):
         from pygame._sdl2 import controller
@@ -1485,7 +1635,7 @@ class Pads:
         self.axes, self.maps, self.noted = {}, {}, set()
 
     # What Batocera calls the buttons when someone sets a pad up: by position, "b" is the bottom one
-    NAMES = {"b": "back", "a": "ok", "y": "alt", "x": "eject", "pageup": "l1", "pagedown": "pgdn", "select": "japan", "start": "guide",
+    NAMES = {"b": "back", "a": "ok", "y": "alt", "x": "eject", "pageup": "l1", "pagedown": "r1", "select": "japan", "start": "guide",
              "up": "up", "down": "down", "left": "left", "right": "right"}
     FILES = ("/tmp/es_input_players.cfg", str(tpak.USERDATA / "system/configs/emulationstation/es_input.cfg"),
              "/usr/share/emulationstation/es_input.cfg")
@@ -1576,7 +1726,7 @@ KEYS = {
     pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left", pygame.K_RIGHT: "right",
     pygame.K_PAGEUP: "pgup", pygame.K_PAGEDOWN: "pgdn", pygame.K_RETURN: "ok", pygame.K_KP_ENTER: "ok",
     pygame.K_SPACE: "ok", pygame.K_ESCAPE: "back", pygame.K_BACKSPACE: "back", pygame.K_DELETE: "eject",
-    pygame.K_a: "alt", pygame.K_r: "alt", pygame.K_g: "guide", pygame.K_p: "eject", pygame.K_j: "japan", pygame.K_m: "move",
+    pygame.K_a: "alt", pygame.K_r: "alt", pygame.K_g: "guide", pygame.K_p: "eject", pygame.K_j: "japan", pygame.K_m: "move", pygame.K_b: "report",
 }
 
 
@@ -1602,6 +1752,9 @@ def main():
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 app.running = False
+            elif e.type == pygame.KEYDOWN and app.report and app.report["step"] == "write" and not app.dialog and not app.busy \
+                    and e.key not in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+                app.typed(e)
             elif e.type == pygame.KEYDOWN and e.key in KEYS and (e.key != pygame.K_p or app.guide or app.mover):
                 app.act(KEYS[e.key])
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:

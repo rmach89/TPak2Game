@@ -81,6 +81,7 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 | L1 / R1 | Page Up / Page Down | Jump through a long list; change box (Move Pokémon) |
 | L1 | M | Move Pokémon (from the main screen) |
 | Select | J | Show Japan-only games too; load or unload a cartridge in the list |
+| R1 | B | Report a problem (from the main screen) |
 | Start | G | Game Guide |
 
 ## What it does
@@ -180,12 +181,24 @@ plus the cartridge choice. The entries are in two add-on files in `/userdata/sys
 `es_systems_tpak2game.cfg` and `es_features_tpak2game.cfg`, and go away when you eject. If you have an add-on file of your own that
 replaces the N64 emulator list, the option is left out and you can still swap in the app.
 
+## Report a problem
+
+![Report a problem](images/report.png)
+
+Press **R1** (or B) on the main screen. Pick what's wrong, write a few words if you like, and look through what will be sent.
+Then it becomes an issue on [this project's page](https://github.com/rmach89/TPak2Game/issues), with the app's log and the log
+of the last N64 game. You don't need a GitHub account, and can send 5 a day.
+
+**Issues are public.** Logins, email addresses, network names and IP addresses are blanked out first. File names aren't, so a
+name such as `Pokemon Blue (Rick).gb` can be read by anyone. Nothing is sent until you press Send.
+
 ## Privacy
 
 When it opens, the app asks GitHub for the number of the latest version. GitHub sees your IP address and your version, like
 any download, and nothing else is sent. (A copy installed by BUA or SBUA doesn't ask; their Updater does that.)
 
-The only other time it goes online is when you choose **Get them** for cartridge pictures. It then sends the file name, size and
+Two other things go online, only when you choose them. **Send** in Report a Problem sends what it showed you, through the relay
+described below. **Get them** for cartridge pictures sends the file name, size and
 checksums of the Transfer Pak games without a picture to ScreenScraper, through a small relay that holds the
 ScreenScraper login ([its code](https://github.com/rmach89/ps5bato/blob/main/relay/worker.js)).
 
