@@ -869,11 +869,26 @@ def toggle_loaded(n64, gb):
         return gb in link["loaded"]
 
 
+def short_name(path):
+    """A name that fits beside an option in Batocera's menu, which can't scroll one and squeezes the title instead."""
+    name, who = nice(path), copy_name(path)
+    name = re.sub(r"^(Pok[eé]mon)\W+(\w+) Version\b.*", r"\1 \2", name, flags=re.I)
+    room = 32 - (len(who) + 3 if who else 0)
+    if len(name) > room:
+        name = name.split(" - ")[0]                             # without the subtitle
+    if len(name) > max(room, 12):
+        name = name[:max(room, 12) - 3].rstrip() + "..."
+    return f"{name} ({who})" if who else name
+
+
 def loaded_carts(link):
     """[(name, path)] of the loaded cartridges that still exist, by name."""
     carts = [p for p in link.get("loaded", [link["gb"]]) if Path(p).exists()]
-    names = [label(p) for p in carts]
-    return sorted(((label(p) if names.count(label(p)) == 1 else Path(p).stem, p) for p in carts), key=lambda c: norm(c[0]))
+    names = {p: short_name(p) for p in carts}
+    for longer in (label, lambda p: Path(p).stem):              # two that look the same get more of their name
+        seen = list(names.values())
+        names = {p: name if seen.count(name) == 1 else longer(p) for p, name in names.items()}
+    return sorted(((name, p) for p, name in names.items()), key=lambda c: norm(c[0]))
 
 
 def write_menu(state):

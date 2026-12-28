@@ -177,7 +177,7 @@ def conf(t,opt,rom=ST): return t.conf_get(f'n64["{Path(rom).name}"].{opt}')
 def choose(t,gb,rom=ST): t.conf_edit({t.cart_key(t.U/rom):t.esmenu.cart_id(t.U/gb)})   # what the menu writes
 def test_swap_from_menu(t):
     U=t.U; t.insert(U/ST,U/RED,'gb',[str(U/RED),str(U/BLUE)]); side=str(U/ST)+'.sav'; BS=U/'saves/gb/Pokemon - Blue Version (USA, Europe).srm'
-    assert [n for n,_ in t.loaded_carts(t.load_state()['links'][str(U/ST)])]==['Pokemon - Blue Version','Pokemon - Red Version']
+    assert [n for n,_ in t.loaded_carts(t.load_state()['links'][str(U/ST)])]==['Pokemon Blue','Pokemon Red']
     red=(U/RS).read_bytes(); B=junk(); BS.write_bytes(B)
     choose(t,BLUE); assert play(t,'n64',U/ST,side,None)==B                      # Blue is in the pak
     X=junk(); play(t,'n64',U/ST,side,X); assert BS.read_bytes()==X and (U/RS).read_bytes()==red
@@ -216,7 +216,7 @@ def test_emulationstation_reads_it(t,loader):
     out=subprocess.run([loader,str(t.esmenu.USER),str(t.ES)],capture_output=True,text=True).stdout.splitlines()
     feat=[l.split('|') for l in out if l.startswith('FEATURE')]; carts={f[2]:f[7:] for f in feat if f[3]=='tpak_cartridge'}
     I=lambda p:t.esmenu.cart_id(U/p)
-    assert carts=={CORE:['Pokemon - Blue Version='+I(BLUE),'Pokemon - Red Version='+I(RED)],'tpak_pokemon_stadium_2_usa_n64':['Pokemon - Gold Version='+I(GOLD_),'Pokemon - Red Version='+I(RED)]}
+    assert carts=={CORE:['Pokemon Blue='+I(BLUE),'Pokemon Red='+I(RED)],'tpak_pokemon_stadium_2_usa_n64':['Pokemon Gold='+I(GOLD_),'Pokemon Red='+I(RED)]}
     mine=[f[3] for f in feat if f[2]==CORE]; assert mine==['tpak_cartridge','mupen64plus-rdpPlugin']   # same options, minus the pak
     assert [f[3] for f in feat if f[2]=='mupen64plus-next']==['mupen64plus-pak1','mupen64plus-rdpPlugin']   # other games: unchanged
     cores=[l.split('|')[1:] for l in out if l.startswith('CORE')]

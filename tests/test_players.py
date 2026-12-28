@@ -151,3 +151,11 @@ def test_pad_buttons_from_batocera(t,tmp_path,monkeypatch):
     assert p.handle(O(type=J.JOYBUTTONDOWN,button=4,instance_id=7))=='eject' and p.handle(O(type=J.JOYBUTTONDOWN,button=0,instance_id=7))=='back' and p.handle(O(type=J.JOYBUTTONDOWN,button=2,instance_id=7)) is None
     assert p.handle(O(type=J.JOYHATMOTION,value=(0,1),instance_id=7))=='up' and p.held=='up' and p.handle(O(type=J.JOYHATMOTION,value=(0,0),instance_id=7)) is None and not p.held
     p.maps={}; assert p.handle(O(type=J.JOYBUTTONDOWN,button=3,instance_id=7))=='eject'
+def test_menu_names_fit(t,tmp_path):
+    S=t.short_name; assert S('Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced).gb')=='Pokemon Yellow'
+    assert S('Pokemon - Yellow Version - Special Pikachu Edition (USA) (Rick).gb')=='Pokemon Yellow (Rick)' and S('Pokemon Blue (Zach).gb')=='Pokemon Blue (Zach)' and S('Mario Golf (USA).gbc')=='Mario Golf'
+    assert S('Pokemon Trading Card Game 2 - The Invasion of Team GR (Japan).gbc')=='Pokemon Trading Card Game 2'
+    for x in ('Some Extremely Long Game Name Without Any Subtitle At All (USA) (Rick).gb','A'*90+'.gb'): assert len(S(x))<=32
+    c=[tmp_path/x for x in ('Pokemon - Yellow Version - Special Pikachu Edition (USA).gb','Pokemon - Yellow Version - Special Pikachu Edition (Europe).gb','Pokemon - Red Version (USA).gb','Pokemon Red (Page).gb')]
+    for x in c: x.touch()
+    n=[a for a,_ in t.loaded_carts({'loaded':[str(x) for x in c],'gb':''})]; assert len(set(n))==4 and 'Pokemon Red' in n and 'Pokemon Red (Page)' in n

@@ -1477,7 +1477,7 @@ class App:
                 on, cart, x = n == p["player"], tpak.carts_in(link).get(n), 24 + (n - 1) * (w + 8)
                 rc = self.plate(PLATE if on else PANEL, x, 86, w, 52, 14, edge=YELLOW if on else None, border=4 if on else 3)
                 self.text(f"Player {n}", x + w / 2, 92, 16, INK, True, align="center")
-                self.text(self.fit((tpak.copy_name(cart["gb"]) or tpak.label(cart["gb"])) if cart and self.W < 900 else tpak.label(cart["gb"]) if cart else "Empty", 12, w - 20), x + w / 2, 115, 12, MINT if cart else MUTED, align="center")
+                self.text(self.fit((tpak.copy_name(cart["gb"]) or tpak.short_name(cart["gb"])) if cart and self.W < 900 else tpak.short_name(cart["gb"]) if cart else "Empty", 12, w - 20), x + w / 2, 115, 12, MINT if cart else MUTED, align="center")
                 self.buttons.append((rc, lambda n=n: self.show_player(n)))
         p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, y, self.W - 64, self.H - y - 58, row, self.click_pick)
         x = p["items"][p["sel"]] if p["items"] else None
