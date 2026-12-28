@@ -991,7 +991,8 @@ def status(n64, link):
     if link.get("rescued"):
         return True, "Last time the N64 game closed in the middle of saving, so your last good save was put back."
     if link.get("players"):
-        return True, f"{len(carts_in(link))} cartridges, each with its own save."
+        n = len(carts_in(link))
+        return True, f"{n} cartridges, each with its own save." if n > 1 else "One save, shared by both games."
     if not link["ram"]:
         return True, "This cartridge has no save of its own."
     data = Path(link["save"]).read_bytes()
@@ -1068,8 +1069,8 @@ def several_players(n64):
 
 
 def carts_in(link):
-    """{player: cartridge}, player 1's too."""
-    return {1: link, **{int(p): cart for p, cart in sorted(link.get("players", {}).items())}}
+    """{player: cartridge}. Player 1's is the link itself, unless it was taken out while others play on."""
+    return {**({} if link.get("out") else {1: link}), **{int(p): cart for p, cart in sorted(link.get("players", {}).items())}}
 
 
 def own_copy(link, player, gb, system):
@@ -1108,6 +1109,25 @@ def set_player(n64, player, gb, system):
         write_menu(state)
         save_state(state)
     log(f"player {player} of {n64}: {gb}")
+
+
+def eject_player(n64, player):
+    """Take out one player's cartridge. When it's the only one, the game goes back to how it was."""
+    link = load_state()["links"].get(str(n64))
+    if not link or player not in carts_in(link):
+        return
+    if len(carts_in(link)) == 1:
+        eject(n64)
+    elif player > 1:
+        set_player(n64, player, None, None)
+    else:
+        with locked():
+            state = load_state()
+            link = state["links"][str(n64)]
+            link["out"] = True
+            link.pop("live", None)
+            save_state(state)
+        log(f"player 1 of {n64}: None")
 
 
 def choose_players(n64, link):
@@ -1273,12 +1293,14 @@ def launch(command):
             if link:
                 finish_several(n64, link)
                 choose_players(n64, link)
+                if not link["players"]:
+                    link.pop("out", None)
                 link.pop("players_note", None)
                 # A save state that someone picks is from the one-player emulator, so it opens there
                 if link["players"] and several_players(n64) and (not state_file or ".state.auto" in state_file):
                     link = swap_chosen(state, n64, link)
                     ready = get_ready(link)
-                    if len(ready) > 1:
+                    if len(ready) > 1 or (ready and 1 not in ready):
                         try:
                             link["playing"] = {"n64": hand_over_save(n64), "players": list(ready)}
                             helper_on()

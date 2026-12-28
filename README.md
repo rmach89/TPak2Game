@@ -45,6 +45,7 @@ does the same. Your links, saves and backups are kept.
 
 In both Pokémon Stadiums, Mario Golf and Mario Tennis, every player can have a cartridge. Plug in player 1's first, then open
 **Change cartridge** and press left or right to go to the next player. Players 2 to 4 are in Advanced Game Options too.
+**Eject** asks whose cartridge comes out. In a player's list, **No cartridge** does the same.
 
 **Everyone needs a copy of their own**, because two players can't share a save. Copy the game's file and add a name:
 
@@ -73,7 +74,7 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 | Left / right | ← → | Change region (main screen and guide), change player (cartridge list), switch sides (Move Pokémon), pick a button (pop-ups) |
 | Right button | Enter or Space | Choose |
 | Bottom button | Esc or Backspace | Go back |
-| Top button | Del | Eject; load or unload a cartridge in the list; take out player 2, 3 or 4's |
+| Top button | Del | Eject; load or unload a cartridge in the list |
 | Top button | P | Get pictures (guide); switch to another game (Move Pokémon) |
 | Left button | A | Show all or only matching games in the cartridge list |
 | Left button | R | Restart the game menu, when the app offers it |

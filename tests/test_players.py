@@ -102,6 +102,17 @@ def test_own_copies_and_out(m):
     t.insert(U/ST,U/RED,'gb'); assert list(t.carts_in(link(t)))==[1,2]
     t.set_player(U/ST,2,None,None); assert list(t.carts_in(link(t)))==[1] and conf(t,'tpak_cartridge2') is None
     t.set_player(U/ST,4,c[1],'gb'); t.eject(str(U/ST)); assert b'tpak' not in t.CONF.read_bytes() and not t.load_state()['links']
+def test_eject_each_player(m):
+    t=m; U=t.U; c=setup(t,4); g=str(U/ST); P=lambda:list(t.carts_in(link(t))); saves={w:S(t,w).read_bytes() for w in ('Rick','Page','Zach','Ann')}
+    t.eject_player(g,4); assert P()==[1,2,3] and conf(t,'tpak_cartridge4') is None
+    t.eject_player(g,1); assert P()==[2,3]; _,a,seen=start(t); assert 'mupen64plus' in a and '1' not in seen and seen['2'][0]==str(c[1]) and S(t,'Rick').read_bytes()==saves['Rick']
+    assert re.findall(r'plugin = (\d)',seen['cfg'])[:2]==['2','4']
+    t.eject_player(g,3); assert P()==[2]; _,a,seen=start(t); assert 'mupen64plus' in a and '2' in seen and '1' not in seen                # player 2 alone
+    t.insert(g,c[0],'gb'); assert P()==[1,2]; t.eject_player(g,1); t.insert(g,c[3],'gb'); assert P()==[1,2] and link(t)['gb']==str(c[3])
+    t.eject_player(g,1); t.eject_player(g,1); assert P()==[2]; t.eject_player(g,2); assert not t.load_state()['links'] and b'tpak' not in t.CONF.read_bytes()
+    assert S(t,'Ann').read_bytes()==saves['Ann']
+def test_player_one_out_and_menu(m):
+    t=m; c=setup(t,2); t.eject_player(str(t.U/ST),1); t.conf_edit({t.cart_key(t.U/ST,2):'none'}); _,a,seen=start(t); assert 'libretro' in a and list(t.carts_in(link(t)))==[1]
 def test_half_written_and_missing(m):
     t=m; c=setup(t,3); good=S(t,'Page').read_bytes(); start(t,T_BREAK='2'); assert S(t,'Page').read_bytes()==good and S(t,'Zach').read_bytes()[0]==3
     c[1].unlink(); _,a,seen=start(t); assert '2' not in seen and '3' in seen and 'Player 2' in link(t)['players_note']
