@@ -47,6 +47,14 @@ In both Pokémon Stadiums, Mario Golf and Mario Tennis, every player can have a 
 **Change cartridge** and press left or right to go to the next player. Players 2 to 4 are in Advanced Game Options too.
 **Eject** asks whose cartridge comes out. In a player's list, **No cartridge** does the same.
 
+![Players 1 to 4 in Pokémon Stadium's Advanced Game Options](images/menu-players.png)
+
+*All four players in Batocera's own menu, on a real machine.*
+
+![Pokémon Stadium's Game Pak Check showing four cartridges](images/stadium-players.png)
+
+*Pokémon Stadium reading four cartridges on that machine. Players 2 to 4 are renamed copies of one save, made for a test.*
+
 **Everyone needs a copy of their own**, because two players can't share a save. Copy the game's file and add a name:
 
 ```
