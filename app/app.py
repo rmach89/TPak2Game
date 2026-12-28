@@ -297,7 +297,7 @@ class App:
         self.real = {"game": g, "items": [], "sel": 0, "top": 0, "info": None, "problem": None}
         self.look()
 
-    def look(self):
+    def look(self, then=None):
         """Find the adapter, the pak and the cartridge, and offer what can be done with them."""
         real, found = self.real, {}
 
@@ -313,6 +313,8 @@ class App:
         def done():
             real.update(found)
             self.real_items()
+            if then:
+                then()
 
         self.job(work, done, "Looking for a cartridge...")
 
@@ -346,7 +348,7 @@ class App:
     def tell(self, title, text):
         self.dialog = {"title": title, "text": text, "options": [("OK", None)], "sel": 0}
 
-    def ask_dump(self):
+    def dump(self):
         info, got = self.real["info"], {}
 
         def done():
@@ -356,14 +358,15 @@ class App:
             else:
                 self.tell("Save copied", f"This computer doesn't have the game, so the save was only stored: {copy}")
 
-        def go():
-            self.with_cart("Reading the save", lambda p: got.update(result=tpak.dump_save(info["id"], p)), done)
+        self.with_cart("Reading the save", lambda p: got.update(result=tpak.dump_save(info["id"], p)), done)
 
+    def ask_dump(self):
+        info = self.real["info"]
         if not info["rom"]:
-            go()
+            self.dump()
             return
         self.dialog = {
-            "title": "Copy the save to this computer?", "sel": 0, "options": [("Copy it", go), ("Cancel", None)],
+            "title": "Copy the save to this computer?", "sel": 0, "options": [("Copy it", self.dump), ("Cancel", None)],
             "text": f"{tpak.nice(info['rom'][0])} on this computer will continue from the real cartridge's save. "
                     "The save that's here now is kept in backups."}
 
@@ -398,12 +401,23 @@ class App:
 
         def go():
             self.with_cart("Copying the game", lambda p: tpak.copy_rom(info["id"], p),
-                           lambda: self.job(self.load, self.look, "Reading your games..."))
+                           lambda: self.job(self.load, lambda: self.look(copied), "Reading your games..."))
+
+        def copied():
+            now = self.real["info"]
+            if now and now["rom"] and now["ram"] and now["id"] == info["id"]:
+                self.dialog = {"title": "The game is copied. Copy its save too?", "sel": 0,
+                               "options": [("Copy save", self.dump), ("Not now", None)],
+                               "text": "The save is separate from the game. With it, you carry on here from where the cartridge is. "
+                                       "This only reads the cartridge."}
+            else:
+                self.say("The game is on this computer")
 
         self.dialog = {
             "title": "Copy the game to this computer?", "sel": 0, "options": [("Copy it", go), ("Cancel", None)],
             "text": f"The emulator needs the game itself, and this computer doesn't have {info['title']}. "
-                    "This only reads the cartridge. The controller doesn't work while it's copying."}
+                    "This only reads the cartridge. The controller doesn't work while it's copying. "
+                    "Only copy games you own, for your own use."}
 
     def toggle_live(self):
         g, info, on = self.real["game"], self.real["info"], not self.live()
