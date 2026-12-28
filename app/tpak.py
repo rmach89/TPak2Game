@@ -8,7 +8,12 @@ How it works
   Boy ROM, one to the save that the Game Boy emulator itself uses. Both consoles
   then read and write the same file. On a drive without symlinks (exFAT, NTFS)
   it keeps a copy instead and syncs it before and after every game.
+
+Players 2 to 4
+  That core has one cartridge for all four paks, so a game with more than one goes to
+  Batocera's standalone Mupen64Plus. See "up to four players" below.
 """
+import configparser
 import contextlib
 import fcntl
 import glob
@@ -131,6 +136,25 @@ def nice(path):
     return re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", stem).strip() or stem
 
 
+# Words between brackets that say which dump it is. Anything else, such as "(Rick)", tells copies apart.
+DUMP_TAGS = re.compile(
+    r"usa|us|u|europe|e|eu|japan|j|jp|world|w|ue|ju|jue|uk|france|f|germany|g|spain|s|italy|i|australia|a|korea|k|asia|"
+    r"(en|fr|de|es|it|nl|pt|sv|no|da|fi|ja|zh|ko)([-+][a-z-]+)?|m\d+|rev ?\w+|v[\d.]+|sgb.*|gbc?.*|cgb.*|rumble.*|beta.*|proto.*|"
+    r"unl|c|np|virtual console.*|alt.*|\W*", re.I)
+
+
+def copy_name(path):
+    """What a person added to tell copies apart: "Rick" in "Pokemon Blue (USA) (Rick)"."""
+    tags = re.findall(r"\(([^()]*)\)", Path(path).stem)
+    return " ".join(tag.strip() for tag in tags if not all(DUMP_TAGS.fullmatch(w.strip()) for w in tag.split(",")))
+
+
+def label(path):
+    """The name to show for a cartridge: without dump tags, but with a person's own."""
+    who = copy_name(path)
+    return f"{nice(path)} ({who})" if who else nice(path)
+
+
 def digest(path):
     try:
         return hashlib.sha1(Path(path).read_bytes()).hexdigest()
@@ -226,8 +250,8 @@ def conf_get(key):
     return os.fsdecode(hits[-1].strip()) if hits else None
 
 
-def cart_key(n64):
-    return conf_keys(n64)["core"].removesuffix("core") + esmenu.OPTION
+def cart_key(n64, player=1):
+    return conf_keys(n64)["core"].removesuffix("core") + esmenu.OPTION + ("" if player == 1 else str(player))
 
 
 def conf_keys(n64):
@@ -365,7 +389,7 @@ def scan_gb():
         for path in walk(ROMS / system, GB_EXTS + ARCHIVES):
             info = gb_header(path) or {}
             games.append({
-                "path": str(path), "name": nice(path), "system": system,
+                "path": str(path), "name": label(path), "system": system,
                 "title": info.get("title", ""), "japan": info.get("japan"), "tags": tagged_regions(path),
                 "color": info.get("color", system == "gbc"), "color_only": info.get("color_only", system == "gbc"), "ram": info.get("ram"),
                 "key": norm(info.get("title", "") + " " + path.stem),
@@ -464,7 +488,8 @@ def fetch_picture(path, region):
 def missing_pictures(n64, gb, art):
     """[(path, region)]: Transfer Pak games, and the cartridges that go with them, that have no picture."""
     rules = [r for r in GB_RULES if r != "any"]
-    linked = {link["gb"] for link in load_state()["links"].values()}
+    links = load_state()["links"].values()
+    linked = {link["gb"] for link in links} | {cart["gb"] for link in links for cart in link.get("players", {}).values()}
     games = [(g["path"], g["region"]) for g in n64 if g["rule"]]
     for x in gb:
         if x["path"] in linked or any(fits(r, x) for r in rules):
@@ -508,12 +533,15 @@ def find_art(art, path):
     """The cartridge picture for one game, or None. One dropped in the app's own folder wins."""
     path = Path(path)
     system = next((s for s in ("n64", "gb", "gbc") if ROMS / s in path.parents), "")
-    for stem in (path.stem, nice(path)):
+    who = copy_name(path)
+    original = re.sub(r"\s+", " ", path.stem.replace(f"({who})", "")).strip() if who else path.stem     # a copy looks like its original
+    stems = list(dict.fromkeys((path.stem, original, nice(path))))
+    for stem in stems:
         for folder in (PICTURES / system, PICTURES):
             for ext in IMAGE_EXTS:
                 if (folder / (stem + ext)).is_file():
                     return str(folder / (stem + ext))
-    return art.get((system, path.stem)) or art.get((system, nice(path)))
+    return next((art[system, stem] for stem in stems if (system, stem) in art), None)
 
 
 def fits(rule, gb):
@@ -746,7 +774,7 @@ def plug(state, n64, gb, system):
     }
     if old:
         link["previous"] = old["previous"]
-        link.update({k: old[k] for k in ("live", "before_live") if k in old})
+        link.update({k: old[k] for k in ("live", "before_live", "players", "players_note", "playing") if k in old})
     if str(gb) not in link["loaded"]:
         link["loaded"].append(str(gb))
     backup(save, backup_folder(link), "(before linking)")
@@ -779,6 +807,8 @@ def insert(n64, gb, system, matches=()):
     with locked():
         state = load_state()
         first = str(n64) not in state["links"]
+        if not first:
+            own_copy(state["links"][str(n64)], 1, gb, system)
         link = plug(state, n64, gb, system)
         link.pop("before_live", None)
         add_matches(link, matches)
@@ -842,17 +872,18 @@ def toggle_loaded(n64, gb):
 def loaded_carts(link):
     """[(name, path)] of the loaded cartridges that still exist, by name."""
     carts = [p for p in link.get("loaded", [link["gb"]]) if Path(p).exists()]
-    names = [nice(p) for p in carts]
-    return sorted(((nice(p) if names.count(nice(p)) == 1 else Path(p).stem, p) for p in carts), key=lambda c: norm(c[0]))
+    names = [label(p) for p in carts]
+    return sorted(((label(p) if names.count(label(p)) == 1 else Path(p).stem, p) for p in carts), key=lambda c: norm(c[0]))
 
 
 def write_menu(state):
     """Keep EmulationStation's add-on files in step. True when they changed."""
     games = {n64: loaded_carts(link) for n64, link in state["links"].items() if Path(n64).exists()}
+    several = {n64 for n64 in games if several_players(n64)}
     changed = False
     try:
         if games and esmenu.available():
-            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games)):
+            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games, several, Path(__file__))):
                 if not path.exists() or path.read_bytes() != data:
                     write_atomic(path, data)
                     changed = True
@@ -918,9 +949,10 @@ def eject(n64):
         link = state["links"].get(str(n64))
         if not link:
             return
+        finish_several(n64, link)
         remove_sides(n64, link)
         keys = conf_keys(n64)
-        conf_edit({**{keys[opt]: link["previous"].get(opt) for opt in SETTINGS}, cart_key(n64): None})
+        conf_edit({**{keys[opt]: link["previous"].get(opt) for opt in SETTINGS}, **{cart_key(n64, p): None for p in (1, *OTHERS)}})
         del state["links"][str(n64)]
         write_menu(state)
         save_state(state)
@@ -950,10 +982,16 @@ def status(n64, link):
         return False, f'Last time this opened in "{link["wrong_core"]}". Set its emulator to Auto in Advanced Game Options, then plug it in again here.'
     if link.get("swap_failed"):
         return False, link["swap_failed"]
+    if link.get("players") and conf_get(conf_keys(n64)["core"]) != esmenu.core_name(n64):
+        return False, "Restart the game menu once. Until then only player 1's cartridge is used."
+    if link.get("players_note"):
+        return False, link["players_note"]
     if link.get("live_note") and not (link.get("rescued") and link["live_note"][0]):
         return link["live_note"][0], link["live_note"][1]
     if link.get("rescued"):
         return True, "Last time the N64 game closed in the middle of saving, so your last good save was put back."
+    if link.get("players"):
+        return True, f"{len(carts_in(link))} cartridges, each with its own save."
     if not link["ram"]:
         return True, "This cartridge has no save of its own."
     data = Path(link["save"]).read_bytes()
@@ -997,10 +1035,320 @@ def guard_save(n64, link):
         return
     kept = backup(save, f'damaged/{save.stem}', "(half-written by the N64 game)")
     write_atomic(save, Path(good).read_bytes())
-    if link["mode"] == "copy":
+    if link.get("mode") == "copy":
         sync_save(n64, link)
     link["rescued"] = time.time()
     log(f"restored {save} from {good}; the damaged one is {kept}")
+
+
+# ---------------------------------------------------------------- up to four players
+# Mupen64Plus-Next has one cartridge path for all four Transfer Paks. The standalone Mupen64Plus has
+# one for each, but Batocera's launcher can't set them. So for a game with more than one cartridge:
+#   launch()         stands in front of Batocera's launcher (see esmenu.py), picks the emulator, gets
+#                    the saves ready, and puts a small helper in front of the emulator while it runs
+#   start_several()  is that helper: it starts the emulator with a copy of the settings Batocera just
+#                    wrote, plus the cartridges
+#   finish_several() brings the N64 game's own save back and checks the Game Boy saves
+# One-player games never come here.
+OTHERS = (2, 3, 4)
+SEVERAL_RULES = {"gen1", "stadium0", "gen12", "golf", "tennis"}      # games that read every player's pak
+BIN = Path(os.environ.get("TPAK_BIN", "/usr/bin")) / "mupen64plus"
+REAL_BIN = BIN.with_name("mupen64plus.batocera")
+VIDEO = Path(os.environ.get("TPAK_PLUGINS", "/usr/lib/mupen64plus")) / "mupen64plus-video-glide64mk2.so"
+N64_SAVES = HOME / "n64-saves"
+RUN = Path(os.environ.get("TPAK_RUN", "/tmp/tpak2game"))
+# RetroArch keeps all of an N64 game's saves in one file; the standalone emulator keeps one of each
+PARTS = ((".eep", 0, 0x800), (".mpk", 0x800, 0x20000), (".sra", 0x20800, 0x8000), (".fla", 0x28800, 0x20000))
+SRM_SIZE = 0x48800
+
+
+def several_players(n64):
+    """Whether this game can have a cartridge for each player on this machine."""
+    return (BIN.exists() or REAL_BIN.exists()) and VIDEO.exists() and n64_game(n64)["rule"] in SEVERAL_RULES and esmenu.available()
+
+
+def carts_in(link):
+    """{player: cartridge}, player 1's too."""
+    return {1: link, **{int(p): cart for p, cart in sorted(link.get("players", {}).items())}}
+
+
+def own_copy(link, player, gb, system):
+    """Two paks can't share one save: the players would overwrite each other's."""
+    for other, cart in carts_in(link).items():
+        if other != player and save_file(cart["gb"], cart["system"]) == save_file(gb, system):
+            raise PakError(f"Player {other} has this cartridge. Everyone needs a copy of their own: copy the game's file and "
+                           f'add a name, such as "{nice(gb)} (Rick){Path(gb).suffix}". Each copy has its own save.')
+
+
+def set_player(n64, player, gb, system):
+    """Put a cartridge in player 2, 3 or 4's Transfer Pak, or take it out when gb is None."""
+    n64 = str(n64)
+    with locked():
+        state = load_state()
+        link = state["links"].get(n64)
+        if not link:
+            raise PakError("Plug in player 1's cartridge first.")
+        players = link.setdefault("players", {})
+        link.pop("players_note", None)
+        if gb is None:
+            players.pop(str(player), None)
+            wanted = None
+        else:
+            own_copy(link, player, gb, system)
+            cart, info = ready_cart(gb)
+            save = save_file(gb, system)
+            players[str(player)] = {"gb": str(gb), "cart": str(cart), "system": system, "save": str(save), "ram": info["ram"]}
+            backup(save, backup_folder(players[str(player)]), "(before linking)")
+            if str(gb) not in link["loaded"]:
+                link["loaded"].append(str(gb))
+            wanted = esmenu.cart_id(gb)
+        old = conf_edit({cart_key(n64, player): wanted})[cart_key(n64, player)]
+        if old not in (None, wanted):
+            state["restart"] = time.time()          # the menu would still show the other cartridge
+        write_menu(state)
+        save_state(state)
+    log(f"player {player} of {n64}: {gb}")
+
+
+def choose_players(n64, link):
+    """What was picked in Advanced Game Options for players 2 to 4. Auto keeps what is there."""
+    players = link.setdefault("players", {})
+    for player in OTHERS:
+        chosen = conf_get(cart_key(n64, player))
+        if chosen == esmenu.NOTHING:
+            players.pop(str(player), None)
+            continue
+        gb = next((p for p in link.get("loaded", ()) if esmenu.cart_id(p) == chosen), None)
+        if gb and gb != players.get(str(player), {}).get("gb"):
+            players[str(player)] = {"gb": gb, "cart": "", "system": system_of(gb), "save": "", "ram": 0}
+
+
+def get_ready(link):
+    """Make every player's cartridge and save ready. {player: cartridge} of the ones that can be used."""
+    ready, saves, notes = {}, {}, []
+    for player, cart in carts_in(link).items():
+        try:
+            rom, info = ready_cart(cart["gb"])
+            save = save_file(cart["gb"], cart["system"])
+            if save in saves:
+                raise PakError(f"Player {saves[save]} has the same one. Everyone needs a copy of their own.")
+            cart.update(cart=str(rom), save=str(save), ram=info["ram"])
+            if info["ram"]:
+                data = save.read_bytes() if save.exists() else b""
+                kept = backup(save, backup_folder(cart))
+                if len(data) < info["ram"]:                             # the emulator rejects a short file
+                    write_atomic(save, data + b"\xff" * (info["ram"] - len(data)))
+                    kept = kept or backup(save, backup_folder(cart))
+                cart.pop("good_copy", None)
+                if pokemon_save_ok(rom, data):
+                    cart["good_copy"] = str(kept)
+                cart["before"] = str(kept)
+            saves[save] = player
+            ready[player] = cart
+        except (PakError, OSError) as e:
+            if player == 1:
+                raise
+            notes.append(f"Player {player}'s cartridge wasn't used. {e if isinstance(e, PakError) else 'The drive refused something.'}")
+            log(f"player {player}: {e!r}")
+    link.pop("players_note", None)
+    if notes:
+        link["players_note"] = " ".join(notes)
+    return ready
+
+
+def n64_save(n64):
+    return SAVES / "n64" / f"{Path(n64).stem}.srm"
+
+
+def save_folder(n64):
+    return N64_SAVES / Path(n64).name
+
+
+def hand_over_save(n64):
+    """The N64 game's own save, from RetroArch's file to the standalone emulator's. Returns its fingerprint."""
+    srm, folder = n64_save(n64), save_folder(n64)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    if not srm.exists():
+        return None
+    data = srm.read_bytes()
+    if len(data) != SRM_SIZE:
+        raise PakError("This N64 game's own save is in a form that the four-player emulator can't read.")
+    backup(srm, f"n64/{srm.stem}")
+    for ext, start, size in PARTS:
+        write_atomic(folder / (Path(n64).name + ext), data[start:start + size])
+    return digest(srm)
+
+
+def take_back_save(n64, handed_over):
+    srm, folder = n64_save(n64), save_folder(n64)
+    old = srm.read_bytes() if srm.exists() else b""
+    data, wrote = bytearray(old if len(old) == SRM_SIZE else bytes(0x28800) + b"\xff" * 0x20000), False
+    for ext, start, size in PARTS:
+        part = folder / (Path(n64).name + ext)
+        if part.is_file() and part.stat().st_size == size:
+            data[start:start + size] = part.read_bytes()
+            wrote = True
+    if not wrote or bytes(data) == old:
+        return
+    if digest(srm) != handed_over:                              # played on RetroArch since: that one is newer
+        for part in folder.iterdir():
+            backup(part, f"n64/{srm.stem}", "(from the four-player emulator, but the other save is newer)")
+        return
+    backup(srm, f"n64/{srm.stem}")
+    write_atomic(srm, bytes(data))
+    park_auto_state("n64", n64, "played with several cartridges")
+
+
+def finish_several(n64, link):
+    """After a game with several players. Does nothing the second time."""
+    playing = link.pop("playing", None)
+    if not playing:
+        return
+    helper_off()
+    try:
+        take_back_save(n64, playing["n64"])
+    except OSError as e:
+        log(f"N64 save of {n64}: {e!r}")
+    for player, cart in carts_in(link).items():
+        before = cart.pop("before", None)
+        if player not in playing["players"] or not cart["ram"] or not before:
+            cart.pop("good_copy", None)
+            continue
+        try:
+            save, old = Path(cart["save"]), Path(before).read_bytes()
+            now = save.read_bytes()
+            if len(now) < len(old):                             # the emulator cuts off the clock that others keep after the save
+                now += old[len(now):]
+                write_atomic(save, now)
+            if now != old:
+                park_auto_state(cart["system"], cart["gb"], "save changed on N64")
+            guard_save(n64, cart)
+        except OSError as e:
+            log(f"player {player} after {n64}: {e!r}")
+
+
+HELPER = f"""#!/bin/bash
+# Put here by TPak2Game while an N64 game with several Game Boy cartridges runs. The emulator itself is {REAL_BIN.name}.
+[ -f "{HOME}/tpak.py" ] && exec python3 "{HOME}/tpak.py" several "$@"
+exec "{REAL_BIN}" "$@"
+"""
+
+
+def helper_on():
+    if not REAL_BIN.exists():
+        BIN.rename(REAL_BIN)
+    BIN.write_text(HELPER)
+    BIN.chmod(0o755)
+
+
+def helper_off():
+    with contextlib.suppress(OSError):
+        if REAL_BIN.exists():
+            REAL_BIN.replace(BIN)
+
+
+def with_emulator(command, emulator, core):
+    """The launch command with another emulator, and without a save state that belongs to the first."""
+    out, skip = [], False
+    for word in command:
+        if skip:
+            skip = False
+        elif word in ("-emulator", "-core", "-state_file", "-state_slot", "-autosave"):
+            skip = True
+        else:
+            out.append(word)
+    return [*out, "-emulator", emulator, "-core", core]
+
+
+def launch(command):
+    """Start an N64 game for EmulationStation: with one cartridge as always, or with several."""
+    n64, several = None, False
+    try:
+        rom = os.path.abspath(command[command.index("-rom") + 1])
+        state_file = command[command.index("-state_file") + 1] if "-state_file" in command else ""
+        with locked():
+            state = load_state()
+            n64, link = next(links_for(state, "n64", rom), (None, None))
+            if link:
+                finish_several(n64, link)
+                choose_players(n64, link)
+                link.pop("players_note", None)
+                # A save state that someone picks is from the one-player emulator, so it opens there
+                if link["players"] and several_players(n64) and (not state_file or ".state.auto" in state_file):
+                    link = swap_chosen(state, n64, link)
+                    ready = get_ready(link)
+                    if len(ready) > 1:
+                        try:
+                            link["playing"] = {"n64": hand_over_save(n64), "players": list(ready)}
+                            helper_on()
+                            several = True
+                        except (PakError, OSError) as e:
+                            link.pop("playing", None)
+                            link["players_note"] = f"Only player 1's cartridge was used. {e if isinstance(e, PakError) else 'The drive refused something.'}"
+                            log(f"several players: {e!r}")
+                write_menu(state)
+                save_state(state)
+    except Exception as e:                                      # whatever happens, the game starts
+        log(f"launch: {e!r}")
+        several = False
+        helper_off()
+    if not several:
+        os.execvp(command[0], command)
+    code = 1
+    try:
+        code = subprocess.run(with_emulator(command, "mupen64plus", "glide64mk2"), check=False).returncode
+    finally:
+        with locked():                                          # the hook has done this already, unless this drive can't run hooks
+            state = load_state()
+            link = state["links"].get(n64)
+            if link:
+                finish_several(n64, link)
+                save_state(state)
+        helper_off()
+    sys.exit(code if 0 <= code < 256 else 1)
+
+
+def start_several(args):
+    """Runs in the emulator's place, with the arguments that Batocera's launcher gives it."""
+    try:
+        n64, link = next(links_for(load_state(), "n64", args[-1]), (None, None))
+        if link and link.get("playing"):
+            args = with_cartridges(args, n64, {p: c for p, c in carts_in(link).items() if p in link["playing"]["players"]})
+    except Exception as e:
+        log(f"several players: {e!r}")
+    os.execv(REAL_BIN, [str(BIN), *args])
+
+
+def with_cartridges(args, n64, carts):
+    """Batocera's settings for this game, copied and with the cartridges added. Its own file stays as it is."""
+    at = args.index("--configdir") + 1
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)
+    cfg.optionxform = str
+    cfg.read(Path(args[at]) / "mupen64plus.cfg", encoding="latin-1")
+    for section in ("Core", "Transferpak", *(f"Input-SDL-Control{p}" for p in (1, *OTHERS))):
+        if not cfg.has_section(section):
+            cfg.add_section(section)
+    text = lambda path: '"' + os.fsencode(str(path)).decode("latin-1") + '"'
+    cfg["Core"].update({
+        "R4300Emulator": "1",                                   # Pokemon Stadium freezes at the N64 logo with the faster ones
+        "SaveSRAMPath": text(f"{save_folder(n64)}/"),
+    })
+    for player in (1, *OTHERS):
+        cart, pad = carts.get(player), cfg[f"Input-SDL-Control{player}"]
+        cfg["Transferpak"][f"GB-rom-{player}"] = text(cart["cart"] if cart else "")
+        cfg["Transferpak"][f"GB-ram-{player}"] = text(cart["save"] if cart and cart["ram"] else "")
+        if cart:
+            if pad.get("plugged", "False") != "True":           # nobody holds this one, but its cartridge still counts
+                pad.update({"version": "2", "mode": "0", "device": "-1", "plugged": "True", "mouse": "False"})
+            pad["plugin"] = "4"                                 # a Transfer Pak
+        elif pad.get("plugin") == "4":
+            pad["plugin"] = "2"
+    shutil.rmtree(RUN, ignore_errors=True)
+    RUN.mkdir(parents=True)
+    with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
+        cfg.write(f)
+    return [*args[:at], str(RUN), *args[at + 1:]]
 
 
 # ---------------------------------------------------------------- game start / stop
@@ -1048,6 +1396,11 @@ def hook(event, system, emulator="", core="", rom=""):
         return
     with locked():
         state = load_state()
+        if event == "gameStart" and system != "n64":
+            for link in state["links"].values():
+                for cart in link.get("players", {}).values():
+                    if os.path.realpath(cart["gb"]) == os.path.realpath(rom):
+                        backup(save_file(cart["gb"], cart["system"]), backup_folder(cart))
         for n64, link in list(links_for(state, system, rom)):
             try:
                 if event == "gameStart" and system == "n64":
@@ -1056,6 +1409,7 @@ def hook(event, system, emulator="", core="", rom=""):
                         link = live_start(state, n64, link)
                 repair(n64, link)
                 if event == "gameStop" and system == "n64":
+                    finish_several(n64, link)
                     guard_save(n64, link)
                     live_stop(link)
                 now = digest(link["save"])
@@ -1067,7 +1421,7 @@ def hook(event, system, emulator="", core="", rom=""):
                         link["good_copy"] = str(copy)
                     link["at_start"] = now
                     if system == "n64":
-                        link["wrong_core"] = "" if core == SETTINGS["core"] else (core or emulator)
+                        link["wrong_core"] = "" if core == SETTINGS["core"] or link.get("playing") else (core or emulator)
                 elif link.pop("at_start", now) != now:
                     if system == "n64":
                         park_auto_state(link["system"], link["gb"], "save changed on N64")
@@ -1187,6 +1541,8 @@ def use_save(state, rom, system, data, why="save came from the real cartridge"):
         write_atomic(save, data + old[len(data):])       # some emulators keep the clock after the save
         park_auto_state(system, rom, why)
     for n64, link in state["links"].items():
+        if any(cart["gb"] == str(rom) for cart in link.get("players", {}).values()):
+            park_auto_state("n64", n64, why)
         if link["gb"] == str(rom):
             if link["mode"] == "copy":
                 link["synced"] = digest(side_files(n64)[1])     # so that the new save wins
@@ -1333,7 +1689,7 @@ def live_stop(link):
 
 
 # ---------------------------------------------------------------- moving Pokemon
-EMULATORS = {"retroarch", "mupen64plus", "mgba", "mgba-qt", "sameboy", "gambatte"}
+EMULATORS = {"retroarch", "mupen64plus", "mupen64plus.bat", "mgba", "mgba-qt", "sameboy", "gambatte"}
 
 
 def game_running():
@@ -1477,6 +1833,8 @@ def sync_all():
         before = json.dumps(state)
         for n64, link in state["links"].items():
             try:
+                if link.get("playing") and not game_running():     # the power went during a game with several players
+                    finish_several(n64, link)
                 repair(n64, link)
             except (PakError, OSError) as e:
                 log(f"sync {n64}: {e}")
@@ -1520,6 +1878,10 @@ if __name__ == "__main__":
         if cmd == "hook":
             signal.signal(signal.SIGTERM, lambda *_: None if realpak.writing else sys.exit(1))   # never halfway through a cartridge
             hook(*args[:5])
+        elif cmd == "launch":
+            launch(args)
+        elif cmd == "several":
+            start_several(args)
         elif cmd == "sync":
             sync_all()
         elif cmd == "menu-on":
@@ -1533,6 +1895,6 @@ if __name__ == "__main__":
         elif cmd == "watch":
             watch()
         else:
-            print("usage: tpak.py {hook EVENT SYSTEM EMULATOR CORE ROM | sync | menu-on [now] | reload | eject-all | moved | watch}")
+            print("usage: tpak.py {hook EVENT SYSTEM EMULATOR CORE ROM | launch COMMAND | sync | menu-on [now] | reload | eject-all | moved | watch}")
     except Exception as e:  # a hook must never stop a game from starting
         log(f"{cmd}: {e!r}")

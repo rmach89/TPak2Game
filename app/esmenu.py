@@ -18,6 +18,7 @@ USER = Path(os.environ.get("TPAK_USERDATA", "/userdata")) / "system/configs/emul
 SYSTEMS, FEATURES = USER / "es_systems_tpak2game.cfg", USER / "es_features_tpak2game.cfg"
 BASE = "mupen64plus-next"
 OPTION = "tpak_cartridge"
+NOTHING = "none"                # the choice that takes player 2, 3 or 4's cartridge out
 
 
 def core_name(n64):
@@ -84,11 +85,14 @@ def _base_features():
     return ET.Element("core")
 
 
-def build(games):
-    """The two files' contents for {n64 path: [(name, gb path)]}."""
+def build(games, several=(), app=None):
+    """The two files' contents for {n64 path: [(name, gb path)]}. The games in several take a cartridge
+    for each player; app is the script that starts those (see launch in tpak.py)."""
     n64 = _n64()
     command = re.sub(r"\s-(emulator|core)\s+\S+", "", " ".join(n64.findtext("command").split()))
     command += f" -emulator libretro -core {BASE}"
+    # Should the app be deleted by hand, the first part comes out empty and the game still starts
+    through_app = f"$(ls '{app}' >/dev/null 2>&1 && echo python3 '{app}' launch) {command}"
     emulators = copy.deepcopy(n64.find("emulators"))
     holder = ET.Element("system")
     holder.append(emulators)
@@ -97,7 +101,7 @@ def build(games):
     options = ET.Element("cores")
     for path, carts in sorted(games.items()):
         name = core_name(path)
-        ET.SubElement(cores, "core", command=command).text = name
+        ET.SubElement(cores, "core", command=through_app if path in several else command).text = name
         core = copy.deepcopy(base)
         core.set("name", name)
         parent = core.find("features")
@@ -110,6 +114,13 @@ def build(games):
         for label, gb in carts:
             ET.SubElement(option, "choice", name=label, value=cart_id(gb))
         parent.insert(0, option)
+        for player in (2, 3, 4) if path in several else ():
+            other = ET.Element("feature", name=f"PLAYER {player} CARTRIDGE", value=f"{OPTION}{player}", order=str(player - 100),
+                               group="TRANSFER PAK", description="Everyone needs a copy of their own. Auto keeps the last one used.")
+            ET.SubElement(other, "choice", name="NONE", value=NOTHING)
+            for label, gb in carts:
+                ET.SubElement(other, "choice", name=label, value=cart_id(gb))
+            parent.insert(player - 1, other)
         options.append(core)
     systems = ET.Element("systemList")
     system = ET.SubElement(systems, "system")

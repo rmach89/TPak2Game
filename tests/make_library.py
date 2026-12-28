@@ -2,8 +2,7 @@ import sys,os,zipfile
 from junk import junk
 from pathlib import Path
 U=Path(sys.argv[1])
-def gb(title,cart,ram,jp=0,cgb=0):
-    d=bytearray(0x8000); t=title.encode(); d[0x134:0x134+len(t)]=t; d[0x143]=cgb; d[0x147]=cart; d[0x149]=ram; d[0x14A]=0 if jp else 1; d[0x14D]=(-sum(d[0x134:0x14D])-25)&255; return bytes(d)
+from make_library_gb import gb
 def n64(crc,region,order='z'):
     d=bytearray(0x1000); d[:4]=b'\x80\x37\x12\x40'; d[0x10:0x18]=bytes.fromhex(crc); d[0x3E]=ord(region)
     if order=='v': d=bytearray(b''.join(bytes(d[i:i+2][::-1]) for i in range(0,len(d),2)))

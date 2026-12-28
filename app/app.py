@@ -194,7 +194,11 @@ class App:
     def game(self):
         return self.n64[self.sel] if self.n64 else None
 
-    def choose(self):
+    def several(self, g):
+        """Whether this game has a cartridge in it and can take one for each player."""
+        return g["path"] in self.state["links"] and tpak.several_players(g["path"])
+
+    def choose(self, player=1):
         g = self.game()
         if not g:
             return
@@ -209,19 +213,33 @@ class App:
         note = ("Games that work with it" if items else "You only have this from another region" if fitting else
                 "None of your Game Boy games work with this one")
         items = sorted(items or fitting, key=lambda x: not tpak.save_file(x["path"], x["system"]).exists())
-        self.picker = {"game": g, "right": [REAL] + items, "items": [REAL] + items, "top": 0, "all": False, "note": note, "why": note}
-        self.picker["sel"] = min(1, len(self.picker["items"]) - 1)
-        link = self.state["links"].get(g["path"])
-        for i, x in enumerate(self.picker["items"]):
-            if link and x["path"] == link["gb"]:
-                self.picker["sel"] = i
+        self.picker = {"game": g, "right": items, "top": 0, "all": False, "note": note, "why": note, "several": self.several(g)}
+        self.show_player(player)
+
+    def show_player(self, player):
+        """The cartridge list for one player, on the cartridge that player has."""
+        p = self.picker
+        p["player"], p["top"] = player, 0
+        self.fill_picker()
+        now = self.cart_of(player)
+        p["sel"] = next((i for i, x in enumerate(p["items"]) if now and x["path"] == now["gb"]), p["sel"])
+
+    def fill_picker(self):
+        p = self.picker
+        first = [REAL] if p["player"] == 1 else []             # a real cartridge goes in player 1's pak
+        p["items"] = first + (self.gb if p["all"] else p["right"])
+        p["sel"] = min(len(first), max(0, len(p["items"]) - 1))
+
+    def cart_of(self, player):
+        link = self.state["links"].get(self.picker["game"]["path"])
+        return tpak.carts_in(link).get(player) if link else None
 
     def toggle_all(self):
         p = self.picker
         p["all"] = not p["all"]
-        p["items"] = [REAL] + self.gb if p["all"] else p["right"]
         p["note"] = "All your Game Boy games. Most won't do anything here" if p["all"] else p["why"]
-        p["sel"], p["top"] = min(1, len(p["items"]) - 1), 0
+        p["top"] = 0
+        self.fill_picker()
 
     def pick(self):
         p = self.picker
@@ -230,6 +248,11 @@ class App:
         g, x = p["game"], p["items"][p["sel"]]
         if x is REAL:
             self.open_real(g)
+            return
+        if p["player"] > 1:
+            n = p["player"]
+            self.job(lambda: tpak.set_player(g["path"], n, x["path"], x["system"]),
+                     lambda: self.say(f'Player {n} has {x["name"]}'), "Inserting the cartridge...")
             return
 
         def go():
@@ -250,6 +273,10 @@ class App:
         p = self.picker
         g, x = p["game"], p["items"][p["sel"]] if p["items"] else None
         if x is None or x is REAL or g["path"] not in self.state["links"]:
+            return
+        n, now = p["player"], self.cart_of(p["player"])
+        if n > 1 and now and now["gb"] == x["path"]:
+            self.job(lambda: tpak.set_player(g["path"], n, None, None), lambda: self.say(f"Player {n}'s cartridge is out"), "One moment...")
             return
         self.job(lambda: tpak.toggle_loaded(g["path"], x["path"]), lambda: None, "One moment...")
 
@@ -401,7 +428,17 @@ class App:
         g = self.game()
         if not g or g["path"] not in self.state["links"]:
             return
-        self.job(lambda: tpak.eject(g["path"]), lambda: self.say("Cartridge removed. Your save is untouched."), "Ejecting...")
+        n = len(tpak.carts_in(self.state["links"][g["path"]]))
+
+        def go():
+            self.job(lambda: tpak.eject(g["path"]), lambda: self.say("Cartridges removed. Your saves are untouched." if n > 1 else
+                                                                     "Cartridge removed. Your save is untouched."), "Ejecting...")
+
+        if n == 1:
+            go()
+        else:
+            self.dialog = {"title": f"Take out all {n} cartridges?", "sel": 0, "options": [("Take them out", go), ("Cancel", None)],
+                           "text": "To take out just one, open Change cartridge and go to that player with left or right."}
 
     # ------------------------------------------------------------- moving Pokemon
     def open_mover(self):
@@ -612,6 +649,8 @@ class App:
                 self.pick()
             elif a == "back":
                 self.picker = None
+            elif a in ("left", "right") and self.picker["several"]:
+                self.show_player((self.picker["player"] - 1 + (1 if a == "right" else -1)) % 4 + 1)
             elif a == "eject":
                 self.toggle_cart()
             elif a == "alt" and self.gb:
@@ -1124,7 +1163,8 @@ class App:
             link = links.get(g["path"])
             self.text(g["name"], x, y + 7, 17, INK, True, w=w)
             if link:
-                sub, color = tpak.nice(link["gb"]), MINT
+                more = len(link.get("players", {}))
+                sub, color = tpak.label(link["gb"]) + (f" + {more} more" if more else ""), MINT
             elif g["readable"] and not g["rule"]:
                 sub, color = "Version not supported", ORANGE
             else:
@@ -1179,7 +1219,7 @@ class App:
         self.plate(PANEL, x, y, w, h, 20)
         sh = max(110, min(214, h - 212, (w - 80) / 1.98 + 26))
         gb = next((b for b in self.gb if link and b["path"] == link["gb"]), None)
-        self.stage = (x + 10, y + 12, w - 20, sh, g["name"], tpak.nice(link["gb"]) if link else None, gb,
+        self.stage = (x + 10, y + 12, w - 20, sh, g["name"], tpak.label(link["gb"]) if link else None, gb,
                       tpak.find_art(self.art, g["path"]), tpak.find_art(self.art, link["gb"]) if link else None)
         rc = self.box(x + 10, y + 12, w - 20, sh)
         self.still = (self.screen.subsurface(rc).copy(), rc)
@@ -1195,11 +1235,19 @@ class App:
             if link["ram"] and save.exists():
                 when = time.strftime("%d %b %Y, %H:%M", time.localtime(save.stat().st_mtime))
                 ty = self.para(f"Last changed {when}", tx, ty, tw, 13)
+            several = self.several(g)
+            for player, cart in tpak.carts_in(link).items() if link.get("players") else ():
+                ty = self.para(f"Player {player}: {tpak.label(cart['gb'])}", tx, ty, tw, 14, INK, bold=True)
+            tower = g["rule"] in ("gen1", "gen12")             # both Stadiums have it, except Japan's very first one
+            if tower and ty < y + h - 92:
+                ty = self.para("Don't use GB Tower: this emulator can't run it yet. Play from the Game Boy menu.", tx, ty, tw, 13, ORANGE)
             n = len(tpak.loaded_carts(link))
             if n > 1 and ty < y + h - 92:
                 ty = self.para(f"{n} cartridges loaded. " + ("To swap them in Advanced Game Options, restart the game menu first."
                                if self.restart else "Swap them in this game's Advanced Game Options."), tx, ty, tw, 13, INK)
-            if ty < y + h - 112:
+            if several and not link.get("players") and ty < y + h - 92:
+                ty = self.para("Up to 4 players: open Change cartridge, then press left or right.", tx, ty, tw, 13, INK)
+            if not tower and not link.get("players") and ty < y + h - 112:
                 self.para("Play either game from its usual menu. The cartridge is in player 1's controller.", tx, ty + 2, tw, 13)
         elif g["readable"] and not g["rule"]:
             self.para("The N64 emulator doesn't recognise this version, so its Transfer Pak won't switch on.", tx, ty, tw, 15, ORANGE)
@@ -1234,8 +1282,9 @@ class App:
             self.plate((112, 62, 190) if x["system"] == "gbc" else (120, 122, 134), px + w - tw, y + 12, tw, 27, 13, border=2)
             self.text(tag, px + w - tw / 2, y + 17, 13, INK, True, align="center")
             self.text(x["name"], px, y + 7, 17, INK, True, w=w - tw - 20)
-            if link and x["path"] == link["gb"]:
-                sub, color = "In the pak now", YELLOW
+            owner = next((n for n, c in tpak.carts_in(link).items() if c["gb"] == x["path"]), None) if link else None
+            if owner:
+                sub, color = "In the pak now" if owner == p["player"] and not p["several"] else f"In player {owner}'s pak", YELLOW
             elif not tpak.fits(g["pairs"], x):
                 sub, color = "Not made for this N64 game", ORANGE
             elif not tpak.same_region(g["region"], x):
@@ -1248,15 +1297,25 @@ class App:
                 sub, color = "No save yet", MUTED
             self.text(sub, px, y + 29, 12, color, w=w - tw - 20)
 
-        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 90, self.W - 64, self.H - 148, row, self.click_pick)
-        real = p["items"][p["sel"]] is REAL
+        y = 90
+        if p["several"]:
+            y, w = 146, (self.W - 48 - 24) / 4
+            for n in (1, 2, 3, 4):
+                on, cart, x = n == p["player"], tpak.carts_in(link).get(n), 24 + (n - 1) * (w + 8)
+                rc = self.plate(PLATE if on else PANEL, x, 86, w, 52, 14, edge=YELLOW if on else None, border=4 if on else 3)
+                self.text(f"Player {n}", x + w / 2, 92, 16, INK, True, align="center")
+                self.text(self.fit((tpak.copy_name(cart["gb"]) or tpak.label(cart["gb"])) if cart and self.W < 900 else tpak.label(cart["gb"]) if cart else "Empty", 12, w - 20), x + w / 2, 115, 12, MINT if cart else MUTED, align="center")
+                self.buttons.append((rc, lambda n=n: self.show_player(n)))
+        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, y, self.W - 64, self.H - y - 58, row, self.click_pick)
+        real = bool(p["items"]) and p["items"][p["sel"]] is REAL
         hints = [("e", "Enter", "Open" if real else "Plug in", "ok")]
-        if link and not real:
-            on = p["items"][p["sel"]]["path"] in link.get("loaded", ())
-            hints.append(("n", "Del", "Unload" if on else "Load", "eject"))
+        if link and p["items"] and not real:
+            path, now = p["items"][p["sel"]]["path"], self.cart_of(p["player"])
+            out = p["player"] > 1 and now and now["gb"] == path
+            hints.append(("n", "Del", "Take out" if out else "Unload" if path in link.get("loaded", ()) else "Load", "eject"))
         if self.gb:
             hints.append(("w", "A", "Show matching" if p["all"] else "Show all", "alt"))
-        if len(p["items"]) == 1:                               # nothing fits: say what would
+        if not p["items"] or p["items"] == [REAL]:                               # nothing fits: say what would
             works = self.works_with(g)
             self.plate(PANEL, 24, 160, self.W - 48, 150, 18)
             self.text("You don't have a Game Boy game for this one", 46, 176, 21, YELLOW, True, w=self.W - 92)

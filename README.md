@@ -8,8 +8,9 @@ straight back.
 
 ![The main screen](images/main.png)
 
-> **New and lightly tested.** The app and its menu option run on a real Batocera machine. Save syncing has so far
-> only been checked with automated tests on a simulated drive, so copy your `saves` folder somewhere safe before you start.
+> **New, and tried on one real Batocera machine so far.** There, Pokémon Stadium loaded a team from a Pokémon Yellow save, and
+> the menu option and updates worked. The rest is covered by automated tests. Copy your `saves` folder somewhere safe before
+> you start.
 
 ## Install
 
@@ -38,6 +39,30 @@ does the same. Your links, saves and backups are kept.
 
 *The cartridge option in Batocera's own menu, on a real machine.*
 
+### Up to 4 players
+
+![A cartridge for each player](images/players.png)
+
+In both Pokémon Stadiums, Mario Golf and Mario Tennis, every player can have a cartridge. Plug in player 1's first, then open
+**Change cartridge** and press left or right to go to the next player. Players 2 to 4 are in Advanced Game Options too.
+
+**Everyone needs a copy of their own**, because two players can't share a save. Copy the game's file and add a name:
+
+```
+Pokemon Blue (Rick).gb
+Pokemon Blue (Page).gb
+Pokemon Blue (Zach).gb
+```
+
+Each copy is a game of its own in the Game Boy list, with its own save.
+
+With two or more cartridges, the N64 game opens in Batocera's standalone Mupen64Plus instead of RetroArch, because RetroArch's
+version has room for only one. It may look a little different and it's slower, so it needs a fairly quick computer. The N64
+game's own save goes along both ways, and save states don't. With one cartridge nothing changes.
+
+> **New in 1.1.** In a test on one real machine, Pokémon Stadium showed four trainers from four cartridges. Playing full matches
+> hasn't been tried yet, nor have Pokémon Stadium 2, Mario Golf and Mario Tennis with several players.
+
 ### Controls
 
 Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the **arrow keys** (not WASD).
@@ -45,10 +70,10 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 | Pad | Key | |
 |---|---|---|
 | Up / down | ↑ ↓ | Move through the list |
-| Left / right | ← → | Change region (main screen and guide), switch sides (Move Pokémon), pick a button (pop-ups) |
+| Left / right | ← → | Change region (main screen and guide), change player (cartridge list), switch sides (Move Pokémon), pick a button (pop-ups) |
 | Right button | Enter or Space | Choose |
 | Bottom button | Esc or Backspace | Go back |
-| Top button | Del | Eject; load or unload a cartridge in the list |
+| Top button | Del | Eject; load or unload a cartridge in the list; take out player 2, 3 or 4's |
 | Top button | P | Get pictures (guide); switch to another game (Move Pokémon) |
 | Left button | A | Show all or only matching games in the cartridge list |
 | Left button | R | Restart the game menu, when the app offers it |
@@ -138,8 +163,12 @@ Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same sa
   games you link, because Batocera's default N64 emulator setup has no Transfer Pak.
 - N64 ROMs must be unmodified: the emulator turns the pak on only for versions it knows.
 - Use the games' own saves. Loading an old save state can overwrite newer progress.
-- One cartridge at a time, in player 1's controller.
-- GB Tower in Pokémon Stadium reportedly doesn't work in this emulator. Play from the Game Boy menu instead.
+- Real cartridges work in player 1's pak only.
+- If Stadium says a cartridge "wasn't saved at a Pokémon Center", save inside one with the game's own menu, not a save state.
+  You can battle without that.
+- **GB Tower in Pokémon Stadium doesn't work yet.** It says "The Transfer Pak is not set properly", even though the rest of
+  Stadium reads the cartridge fine. That's a limit of the N64 emulator: Mupen64Plus has fixes for it, but they aren't in the
+  version that Batocera uses here. Play from the Game Boy menu instead. It's the same save.
 - GameCube isn't supported: Batocera's Dolphin is built without its Game Boy Advance link.
 
 ## How the menu option works

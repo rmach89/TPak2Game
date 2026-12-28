@@ -1,0 +1,132 @@
+import json,os,re,subprocess,sys,importlib,shutil
+from pathlib import Path
+import pytest
+from junk import junk
+from test_pak import LOADERS,t,ST,RED,RS,BLUE,CORE,SRC,play,conf
+from make_library_gb import gb
+E2='roms/n64/Perfect Dark (USA) (Rev 1).zip'
+def save(name,n):
+    d=bytearray(junk()); d[0x2598:0x25A3]=bytes(0x80+ord(c)-65 for c in name).ljust(11,b'\x50'); d[0x2F2C]=n; d[0x3523]=~sum(d[0x2598:0x3523])&255; return bytes(d)
+LAUNCHER='''#!/usr/bin/env python3
+# as Batocera's: hooks around the game, settings written after gameStart, then the emulator
+import sys,os,subprocess,configparser
+a=sys.argv; g=lambda k:a[a.index(k)+1]; rom=g('-rom'); emu,core=g('-emulator'),g('-core'); H=[sys.executable,os.environ['T_APP'],'hook']
+open(os.environ['T_LOG'],'a').write(repr(a[1:])+'\\n')
+if not os.environ.get('T_NOHOOK'): subprocess.run([*H,'gameStart','n64',emu,core,rom],check=True)
+r=0
+if emu=='mupen64plus':
+    d=os.environ['TPAK_USERDATA']+'/system/configs/mupen64'; os.makedirs(d,exist_ok=True); p=d+'/mupen64plus.cfg'
+    c=configparser.ConfigParser(interpolation=None); c.optionxform=str; c.read(p)
+    c.read_dict({'Core':{'SaveSRAMPath':'/real/saves','R4300Emulator':'2'},'Input-SDL-Control1':{'plugged':'True','plugin':'2','device':'0'},'Input-SDL-Control2':{'plugged':'False'}}); c.write(open(p,'w'))
+    r=subprocess.run([os.environ['TPAK_BIN']+'/mupen64plus','--gfx','x','--configdir',d,'--datadir',d,rom]).returncode
+if not os.environ.get('T_NOHOOK'): subprocess.run([*H,'gameStop','n64',emu,core,rom],check=True)
+sys.exit(r)
+'''
+EMULATOR='''#!/usr/bin/env python3
+# writes to every cartridge and to the N64 save the way Mupen64Plus does: whole file, own size
+import sys,re,json,os
+from pathlib import Path
+a=sys.argv; d=Path(a[a.index('--configdir')+1]); t=(d/'mupen64plus.cfg').read_text(encoding='latin-1'); v=lambda k:re.search(r'(?m)^'+re.escape(k)+' = "?(.*?)"?$',t)[1].encode('latin-1').decode()
+seen={'cfg':t,'dir':str(d),'args':a[1:]}
+for i in '1234':
+    if v('GB-rom-'+i) and v('GB-ram-'+i):
+        p=Path(v('GB-ram-'+i)); s=bytearray(p.read_bytes()[:0x8000]); seen[i]=[v('GB-rom-'+i),str(p),len(s)]
+        if os.environ.get('T_BREAK')==i: s[0x2600]^=1                 # closed halfway through a save
+        else: s[0]=int(i)
+        p.write_bytes(s)
+if '/real/saves' not in v('SaveSRAMPath'):
+    f=Path(v('SaveSRAMPath')+Path(a[-1]).name+'.fla'); seen['fla']=f.exists() and f.read_bytes()[:4].hex(); f.write_bytes((b'NEW!'+(f.read_bytes() if f.exists() else b''))[:0x20000].ljust(0x20000,b'z'))
+Path(os.environ['T_SEEN']).write_text(json.dumps(seen)); sys.exit(7)
+'''
+@pytest.fixture
+def m(t,tmp_path,monkeypatch):
+    b=tmp_path/'bin'; b.mkdir(); plug=tmp_path/'plug'; plug.mkdir(); (plug/'mupen64plus-video-glide64mk2.so').touch()
+    for name,text in (('mupen64plus',EMULATOR),('emulatorlauncher',LAUNCHER)): (b/name).write_text(text); (b/name).chmod(0o755)
+    for k,v in dict(TPAK_BIN=b,TPAK_PLUGINS=plug,TPAK_RUN=tmp_path/'run',T_APP=t.HOME/'tpak.py',T_LOG=tmp_path/'log',T_SEEN=tmp_path/'seen',PATH=f"{b}:{os.environ['PATH']}").items(): monkeypatch.setenv(k,str(v))
+    shutil.copytree(SRC,t.HOME,dirs_exist_ok=True); sys.path.insert(0,str(t.HOME)); sys.modules.pop('tpak'); 
+    import tpak
+    tpak.U=t.U; tpak.tmp=tmp_path; tpak.want=t.want
+    if t.want=='copy': pass
+    tpak.log=lambda m,f=tpak.log:(print(m),f(m))
+    yield tpak
+    sys.path.remove(str(t.HOME)); sys.modules.pop('tpak',None)
+def setup(t,n=3):
+    U=t.U; names=['Rick','Page','Zach','Ann'][:n]; carts=[]
+    for i,w in enumerate(names):
+        p=U/f'roms/gb/Pokemon Blue ({w}).gb'; p.write_bytes(gb('POKEMON BLUE',0x13,3)); (U/f'saves/gb/Pokemon Blue ({w}).srm').write_bytes(save(w.upper(),i)); carts.append(p)
+    t.insert(U/ST,carts[0],'gb',[str(c) for c in carts])
+    for i,c in enumerate(carts[1:],2): t.set_player(U/ST,i,c,'gb')
+    return carts
+def start(t,rom=ST,extra='',**env):
+    cmd=(t.esmenu.SYSTEMS.exists() and next((c.get('command') for c in t.ET.parse(t.esmenu.SYSTEMS).getroot().iter('core') if c.text==t.esmenu.core_name(t.U/rom)),None))
+    cmd=cmd.replace('%CONTROLLERSCONFIG%','').replace('%SYSTEM%','n64').replace('%GAMEINFOXML%','').replace('%SYSTEMNAME%','"N 64"').replace('%ROM%',re.sub(r'([^\w/.-])',r'\\\1',str(t.U/rom)))+extra
+    (t.tmp/'log').unlink(missing_ok=True); (t.tmp/'seen').unlink(missing_ok=True)
+    r=subprocess.run(['sh','-c',cmd],env={**os.environ,**env},capture_output=True,text=True); print(r.stdout,r.stderr)
+    log=(t.tmp/'log').read_text().splitlines(); assert len(log)==1
+    return r.returncode,eval(log[0]),json.loads((t.tmp/'seen').read_text()) if (t.tmp/'seen').exists() else None
+S=lambda t,w:t.U/f'saves/gb/Pokemon Blue ({w}).srm'
+def link(t): return t.load_state()['links'][str(t.U/ST)]
+def test_names(t):
+    L=t.label; assert [L(x) for x in ('Pokemon Blue (Rick).gb','Pokemon - Blue Version (USA, Europe) (SGB Enhanced) (Page).gb','Pokemon Blue (UE) [S][!].gb','X (Japan) (En,Fr) (Rev 1).gb','X (V1.0) (M3).gbc')]==['Pokemon Blue (Rick)','Pokemon - Blue Version (Page)','Pokemon Blue','X','X']
+    p=t.U/'roms/gb/Pokemon - Red Version (USA, Europe) (Rick).gb'; assert t.find_art({('gb','Pokemon - Red Version (USA, Europe)'):'art'},p)=='art'
+@pytest.mark.parametrize('hooks',[True,False])
+def test_four_players(m,hooks):
+    t=m; U=t.U; carts=setup(t,4); real=(t.BIN).read_text(); S(t,'Page').write_bytes(S(t,'Page').read_bytes()+b'CLOCK'); before={w:S(t,w).read_bytes() for w in ('Rick','Page','Zach','Ann')}
+    srm=t.n64_save(U/ST); old=bytearray(os.urandom(0x48800)); old[0x28800:0x28804]=b'\1\2\3\4'; srm.write_bytes(old); auto=U/'saves/n64/Pokemon Stadium (USA).state.auto'; auto.write_bytes(b'x')
+    code,args,seen=start(t,extra=f' -state_slot 0 -state_file "{auto}"',**({} if hooks else {'T_NOHOOK':'1'}))
+    assert code==7 and args[-4:]==['-emulator','mupen64plus','-core','glide64mk2'] and args.count('-emulator')==1 and '-state_file' not in args and 'N 64' in args and str(U/ST) in args
+    assert [seen[str(i)][:2] for i in range(1,5)]==[[str(c),str(S(t,w))] for c,w in zip(carts,before)]
+    assert re.findall(r'plugin = (\d)',seen['cfg'])==['4']*4 and 'R4300Emulator = 1' in seen['cfg'] and seen['fla']=='01020304' and seen['args'][-1]==str(U/ST)
+    for i,(w,b) in enumerate(before.items(),1): assert S(t,w).read_bytes()==bytes([i])+b[1:]                  # each one's own, clock kept
+    new=srm.read_bytes(); assert new[:0x28800]==old[:0x28800] and new[0x28800:0x28804]==b'NEW!' and new[0x28804:]==old[0x28800:-4] and not auto.exists()
+    c=(U/'system/configs/mupen64/mupen64plus.cfg').read_text(); assert 'player' not in c and 'GB-rom' not in c and 'plugin = 4' not in c and 'R4300Emulator = 2' in c
+    assert t.BIN.read_text()==real and not t.REAL_BIN.exists() and 'playing' not in link(t) and t.status(str(U/ST),link(t))[1].startswith('Restart')
+    if hooks: assert not link(t)['wrong_core']
+    t.menu_on(True); assert t.status(str(U/ST),link(t))==(True,t.status(str(U/ST),link(t))[1])
+    if t.want=='symlink': assert Path(str(U/ST)+'.sav').read_bytes()==S(t,'Rick').read_bytes()
+def test_one_player_as_before(m):
+    t=m; setup(t,1); code,args,seen=start(t); assert args[-4:]==['-emulator','libretro','-core','mupen64plus-next'] and seen is None and code==0 and not t.N64_SAVES.exists()
+    t.insert(t.U/'roms/n64/Mario Golf (USA).v64',t.U/'roms/gbc/Mario Golf (USA).gbc','gbc'); assert 'launch' in (t.esmenu.SYSTEMS).read_text()
+def test_state_from_one_player(m):
+    t=m; setup(t,2); code,args,seen=start(t,extra=' -state_file /x/y.state1'); assert '-state_file' in args and 'libretro' in args and seen is None
+def test_menu_choices(m):
+    t=m; U=t.U; c=setup(t,3); k=lambda n:t.cart_key(U/ST,n); I=t.esmenu.cart_id
+    t.conf_edit({k(3):'none'}); _,a,seen=start(t); assert '2' in seen and '3' not in seen and 'mupen64plus' in a
+    t.conf_edit({k(3):None,k(2):I(c[2]),k(1):I(c[1])}); _,a,seen=start(t); assert seen['1'][0]==str(c[1]) and seen['2'][0]==str(c[2]) and '3' not in seen
+    t.conf_edit({k(2):I(c[1])}); _,a,seen=start(t); assert seen is None and 'libretro' in a and 'same one' in link(t)['players_note']  # twice the same: only player 1
+    t.conf_edit({k(2):'none'}); _,a,seen=start(t); assert seen is None and 'players_note' not in link(t)
+def test_own_copies_and_out(m):
+    t=m; U=t.U; c=setup(t,2)
+    with pytest.raises(t.PakError,match='Player 1 has'): t.set_player(U/ST,2,c[0],'gb')
+    with pytest.raises(t.PakError,match='Player 2 has'): t.insert(U/ST,c[1],'gb')
+    t.insert(U/ST,U/RED,'gb'); assert list(t.carts_in(link(t)))==[1,2]
+    t.set_player(U/ST,2,None,None); assert list(t.carts_in(link(t)))==[1] and conf(t,'tpak_cartridge2') is None
+    t.set_player(U/ST,4,c[1],'gb'); t.eject(str(U/ST)); assert b'tpak' not in t.CONF.read_bytes() and not t.load_state()['links']
+def test_half_written_and_missing(m):
+    t=m; c=setup(t,3); good=S(t,'Page').read_bytes(); start(t,T_BREAK='2'); assert S(t,'Page').read_bytes()==good and S(t,'Zach').read_bytes()[0]==3
+    c[1].unlink(); _,a,seen=start(t); assert '2' not in seen and '3' in seen and 'Player 2' in link(t)['players_note']
+def test_power_cut(m,monkeypatch):
+    t=m; U=t.U; setup(t,2); srm=t.n64_save(U/ST); srm.write_bytes(bytes(0x48800)); s=t.load_state(); l=s['links'][str(U/ST)]; t.get_ready(l); l['playing']={'n64':t.hand_over_save(U/ST),'players':[1,2]}; t.save_state(s)
+    (t.save_folder(U/ST)/(Path(ST).name+'.fla')).write_bytes(b'q'*0x20000); t.helper_on(); t.helper_on(); t.sync_all()
+    assert srm.read_bytes()[0x28800:]==b'q'*0x20000 and not t.REAL_BIN.exists() and 'playing' not in link(t)
+    s=t.load_state(); l=s['links'][str(U/ST)]; t.get_ready(l); l['playing']={'n64':t.hand_over_save(U/ST),'players':[1,2]}; t.save_state(s)
+    (t.save_folder(U/ST)/(Path(ST).name+'.fla')).write_bytes(b'r'*0x20000); srm.write_bytes(b'n'*0x48800); t.sync_all(); assert srm.read_bytes()==b'n'*0x48800   # played since: kept
+def test_odd_n64_save_and_no_save(m):
+    t=m; U=t.U; setup(t,2); srm=t.n64_save(U/ST); srm.write_bytes(b'#RZIPv'); _,a,seen=start(t); assert seen is None and 'libretro' in a and srm.read_bytes()==b'#RZIPv' and 'Only player 1' in link(t)['players_note']
+    srm.unlink(); start(t); assert srm.stat().st_size==0x48800 and srm.read_bytes()[0x28800:0x28804]==b'NEW!'
+def test_app_gone_or_broken(m):
+    t=m; setup(t,2); (t.STATE).write_text('{'); _,a,seen=start(t); assert 'libretro' in a
+    (t.HOME/'tpak.py').rename(t.HOME/'x'); r=subprocess.run(['sh','-c',"$(ls '%s' >/dev/null 2>&1 && echo python3 '%s' launch) echo hi"%((t.HOME/'tpak.py',)*2)],capture_output=True,text=True); assert r.stdout=='hi\n'
+def test_helper_passes_other_games_on(m):
+    t=m; setup(t,2); t.helper_on(); other=t.U/'x.z64'; d=t.tmp/'c'; d.mkdir(); (d/'mupen64plus.cfg').write_text('SaveSRAMPath = "/real/saves"\n'+''.join(f'GB-rom-{i} = ""\n' for i in range(1,5)))
+    subprocess.run([str(t.BIN),'--configdir',str(d),str(other)]); assert json.loads((t.tmp/'seen').read_text())['dir']==str(d); t.helper_off()
+def test_only_games_that_can(m):
+    t=m; U=t.U; assert t.several_players(U/ST) and not t.several_players(U/'roms/n64/Super Something 64 (USA).z64'); t.VIDEO.unlink(); assert not t.several_players(U/ST)
+@pytest.mark.skipif(not LOADERS,reason='set TPAK_ES_LOADERS to run this')
+@pytest.mark.parametrize('loader',LOADERS)
+def test_emulationstation_reads_it(m,loader):
+    t=m; setup(t,2); out=subprocess.run([loader,str(t.esmenu.USER),os.environ['TPAK_ES_SHARE']],capture_output=True,text=True).stdout.splitlines()
+    f=[l.split('|') for l in out if l.startswith('FEATURE') and l.split('|')[2]==CORE]
+    assert [x[3] for x in f][:4]==['tpak_cartridge','tpak_cartridge2','tpak_cartridge3','tpak_cartridge4']
+    assert f[1][7:]==['NONE=none']+[f'Pokemon Blue ({w})='+t.esmenu.cart_id(t.U/f'roms/gb/Pokemon Blue ({w}).gb') for w in ('Page','Rick')]
+    cmd=next(l for l in out if l.startswith('CORE') and CORE in l); assert f"$(ls '{t.HOME}/tpak.py' >/dev/null 2>&1 && echo python3 '{t.HOME}/tpak.py' launch) emulatorlauncher" in cmd
