@@ -66,6 +66,8 @@ class App:
         self.mover = None       # {"games", "sides": [{"game", "place", "sel", "top"}] * 2, "side"}
         self.real = None        # {"game", "info" or "problem", "items": [(label, line, fn)], "sel", "top"}
         self.report = None      # {"step": "pick", "write" or "check", "items", "sel", "top", "text", "key", "found", "lines", "at"}
+        self.pages = []         # screens on top of the others, last one showing: {"title", "note", "items": [(label, line, fn)], "sel", "top", "side"}
+        self.naming = None      # {"title", "ask", "empty", "text", "key", "max", "done", "back"}: the on-screen keyboard for a name
         self.state = tpak.load_state()
         self.region, self.extras = self.state.get("region"), bool(self.state.get("japan_extras"))
         self.restart = False
@@ -471,13 +473,18 @@ class App:
         self.job(lambda: tpak.eject_player(g["path"], player), done, "Ejecting...")
 
     # ------------------------------------------------------------- report a problem
+    def writing(self):
+        """What the keyboard is typing into, or None."""
+        return self.naming or (self.report if self.report and self.report["step"] == "write" and not self.pages else None)
+
     def type_letter(self, letter):
         """One letter, or None to delete the last."""
-        p = self.report
+        p = self.writing()
+        text = p["text"]
         if letter is None:
-            p["text"] = p["text"][:-1]
-        elif len(p["text"]) < report.MAX_DETAILS:
-            start = not p["text"].strip() or p["text"].rstrip()[-1] in ".?" and p["text"][-1] == " "
+            p["text"] = text[:-1]
+        elif len(text) < p["max"]:
+            start = (not text or text[-1] == " ") if self.naming else not text.strip() or text.rstrip()[-1] in ".?" and text[-1] == " "
             p["text"] += letter.upper() if start else letter
         self.dirty = True
 
@@ -486,44 +493,46 @@ class App:
         if e.key == pygame.K_ESCAPE:
             self.act("back")
         elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-            self.check_report()
+            self.writing()["done"]()
         elif e.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
             self.type_letter(None)
         elif e.unicode and e.unicode.isprintable():
             self.type_letter(e.unicode)
 
     def press_key(self, row, col):
-        self.report["key"] = [row, col]
+        self.writing()["key"] = [row, col]
         if row < len(LETTERS):
             self.type_letter(LETTERS[row][col])
         else:
-            (lambda: self.type_letter(" "), lambda: self.type_letter(None), self.check_report)[col]()
+            (lambda: self.type_letter(" "), lambda: self.type_letter(None), self.writing()["done"])[col]()
+
+    def write_act(self, a):
+        p = self.writing()
+        row, col = p["key"]
+        if a in ("up", "down"):
+            new = (row + (1 if a == "down" else -1)) % (len(LETTERS) + 1)
+            if new == len(LETTERS):                            # ten letters above three wide keys
+                col = 0 if col < 4 else 1 if col < 7 else 2
+            elif row == len(LETTERS):
+                col = (1, 5, 8)[col]
+            p["key"] = [new, col]
+        elif a in ("left", "right"):
+            n = 3 if row == len(LETTERS) else len(LETTERS[row])
+            p["key"][1] = (col + (1 if a == "right" else -1)) % n
+        elif a == "ok":
+            self.press_key(row, col)
+        elif a == "alt":
+            self.type_letter(" ")
+        elif a == "eject":
+            self.type_letter(None)
+        elif a == "guide":
+            p["done"]()
+        elif a == "back":
+            p["back"]()
 
     def report_act(self, a):
         p = self.report
-        if p["step"] == "write":
-            row, col = p["key"]
-            if a in ("up", "down"):
-                new = (row + (1 if a == "down" else -1)) % (len(LETTERS) + 1)
-                if new == len(LETTERS):                        # ten letters above three wide keys
-                    col = 0 if col < 4 else 1 if col < 7 else 2
-                elif row == len(LETTERS):
-                    col = (1, 5, 8)[col]
-                p["key"] = [new, col]
-            elif a in ("left", "right"):
-                n = 3 if row == len(LETTERS) else len(LETTERS[row])
-                p["key"][1] = (col + (1 if a == "right" else -1)) % n
-            elif a == "ok":
-                self.press_key(row, col)
-            elif a == "alt":
-                self.type_letter(" ")
-            elif a == "eject":
-                self.type_letter(None)
-            elif a == "guide":
-                self.check_report()
-            elif a == "back":
-                p["step"] = "pick"
-        elif a in ("up", "down", "pgup", "pgdn"):
+        if a in ("up", "down", "pgup", "pgdn"):
             p["at"] = max(0, min(max(0, len(p["lines"]) - p["fits"]), p["at"] + {"up": -3, "down": 3, "pgup": -p["fits"], "pgdn": p["fits"]}[a]))
         elif a == "ok":
             self.send_report()
@@ -568,21 +577,7 @@ class App:
             p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 92, self.W - 64, self.H - 150, row, click)
             self.hints([("e", "Enter", "Next", "ok"), ("s", "Esc", "Back", "back")])
         elif p["step"] == "write":
-            self.text(f"{name}. What happened, and in which game?", 28, 62, 15, INK, w=self.W - 56)
-            keys = min(250, self.H - 260)
-            self.plate(WELL, 24, 90, self.W - 48, self.H - keys - 160, 14, raised=False)
-            n = max(1, int((self.H - keys - 180) / 23))
-            lines = self.wrap(p["text"] + "|", 16, self.W - 90)[-n:] if p["text"] else ["You can leave this empty."]
-            for i, line in enumerate(lines):
-                self.text(line, 44, 100 + i * 23, 16, INK if p["text"] else MUTED)
-            w, h, y = (self.W - 48) / 10, keys / 5, self.H - keys - 62
-            for row, letters in enumerate(LETTERS):
-                for col, letter in enumerate(letters):
-                    self.key(letter, 24 + col * w, y + row * h, w, h, row, col)
-            for col, word in enumerate(("Space", "Delete", "Done")):
-                self.key(word, 24 + col * w * 10 / 3, y + 4 * h, w * 10 / 3, h, 4, col)
-            self.hints([("e", "", "Press", "ok"), ("w", "", "Space", "alt"), ("n", "", "Delete", "eject"), ("START", "Enter", "Done", "guide"),
-                        ("s", "Esc", "Back", "back")])
+            self.draw_writer(f"{name}. What happened, and in which game?", "You can leave this empty.")
         else:
             self.para("This becomes public on GitHub, where anyone can read it. Logins and addresses are hidden, but names in your "
                       "game files aren't.", 28, 58, self.W - 56, 14, ORANGE)
@@ -597,11 +592,326 @@ class App:
                 self.text(line.replace("\t", "  "), 42, y + 9 + i * 16, 11, INK, shadow=False, w=self.W - 84)
             self.hints([("e", "Enter", "Send", "ok"), ("L1", "PgUp", "", "pgup"), ("R1", "PgDn", "Read on", "pgdn"), ("s", "Esc", "Back", "back")])
 
+    def draw_writer(self, ask, empty):
+        """The text so far above an on-screen keyboard."""
+        p = self.writing()
+        self.text(ask, 28, 62, 15, INK, w=self.W - 56)
+        keys = min(250, self.H - 260)
+        self.plate(WELL, 24, 90, self.W - 48, self.H - keys - 160, 14, raised=False)
+        n = max(1, int((self.H - keys - 180) / 23))
+        lines = self.wrap(p["text"] + "|", 16, self.W - 90)[-n:] if p["text"] else [empty]
+        for i, line in enumerate(lines):
+            self.text(line, 44, 100 + i * 23, 16, INK if p["text"] else MUTED, w=self.W - 88)
+        w, h, y = (self.W - 48) / 10, keys / 5, self.H - keys - 62
+        for row, letters in enumerate(LETTERS):
+            for col, letter in enumerate(letters):
+                self.key(letter, 24 + col * w, y + row * h, w, h, row, col)
+        for col, word in enumerate(("Space", "Delete", "Done")):
+            self.key(word, 24 + col * w * 10 / 3, y + 4 * h, w * 10 / 3, h, 4, col)
+        self.hints([("e", "", "Press", "ok"), ("w", "", "Space", "alt"), ("n", "", "Delete", "eject"), ("START", "Enter", "Done", "guide"),
+                    ("s", "Esc", "Back", "back")])
+
     def key(self, label, x, y, w, h, row, col):
-        on = self.report["key"] == [row, col]
+        on = self.writing()["key"] == [row, col]
         rc = self.plate(BLUE if on else GREEN if label == "Done" else PANEL, x + 2, y + 2, w - 4, h - 4, 9, edge=YELLOW if on else None, border=3)
         self.text(label, x + w / 2, y + h / 2 - 12, 17, INK, True, align="center")
         self.buttons.append((rc, lambda: self.press_key(row, col)))
+
+    def open_report(self):
+        self.report = {"step": "pick", "items": report.PROBLEMS, "sel": 0, "top": 0, "text": "", "key": [1, 0], "max": report.MAX_DETAILS,
+                       "done": self.check_report, "back": lambda: self.report.update(step="pick")}
+
+    # ------------------------------------------------------------- tools: saves, copies, lineups and the Pokedex
+    def open_page(self, title, note, items, side=None, **more):
+        self.pages.append({"title": title, "note": note, "items": items, "sel": 0, "top": 0, "side": side, **more})
+
+    def ask_name(self, title, ask, empty, done):
+        """done gets the name, once there is one."""
+        def go():
+            name = re.sub(r"\s+", " ", self.naming["text"]).strip()
+            if name:
+                self.naming = None
+                done(name)
+            else:
+                self.tell("Type a name first", "Go to a letter and press it, or use a keyboard.")
+        self.naming = {"title": title, "ask": ask, "empty": empty, "text": "", "key": [1, 0], "max": 14, "done": go,
+                       "back": lambda: setattr(self, "naming", None)}
+
+    def open_tools(self):
+        def leave(fn):
+            self.pages = []
+            fn()
+        g, items = self.game(), []
+        if self.restart:
+            items.append(("Restart the game menu", "Puts the cartridge option in the N64 game's Advanced Game Options", self.ask_restart))
+        items.append(("Game Boy saves", "See what's in them, make a copy for someone, or put back an older save", self.open_saves))
+        items.append(("Pokédex", "What you're still missing, and where to get it", self.open_dex))
+        if g and not g["archive"] and tpak.several_players(g["path"]):
+            items.append(("Lineups", f"Remember who has which cartridge in {g['name']}", lambda: self.open_lineups(g)))
+        items.append(("Move Pokémon", "From one Game Boy save to another. L1 or M opens it too", lambda: leave(self.open_mover)))
+        items.append(("Report a problem", "R1 or B opens it too", lambda: leave(self.open_report)))
+        self.open_page("Tools", "", items)
+
+    def open_saves(self):
+        games = [x for x in self.gb if tpak.save_file(x["path"], x["system"]).exists()]
+        if not games:
+            self.tell("No saves yet", "Play one of your Game Boy games and save in it first.")
+            return
+        self.open_page("Game Boy Saves", "Pick a game", [
+            (x["name"], lambda x=x: tpak.save_line(x["path"], x["system"]) or "Has a save", lambda x=x: self.open_cart(x)) for x in games],
+            lambda p, *box: self.draw_save(tpak.about_save(games[p["sel"]]["path"], tpak.save_file(games[p["sel"]]["path"], games[p["sel"]]["system"])), *box))
+
+    def open_more(self):
+        p = self.picker
+        x = p["items"][p["sel"]] if p["items"] else None
+        self.open_cart(None if x is REAL or x is NONE else x)
+
+    def open_cart(self, x):
+        """Everything that can be done with one Game Boy game's save. x is None on a row without a game."""
+        items, g = [], self.picker and self.picker["game"]
+        save = x and tpak.save_file(x["path"], x["system"])
+        if x:
+            items.append(("New copy", "For someone else, with a save of its own", lambda: self.ask_copy(x)))
+            if save.exists() or (tpak.BACKUPS / x["system"] / save.stem).is_dir():
+                items.append(("Put back an older save", "This can be undone", lambda: self.open_older(x)))
+            if save.exists() and pokesave.version(x["title"], x["japan"]):
+                items.append(("Pokédex", "What's missing, and where to get it", lambda: self.open_dex(x["path"])))
+        if g and self.picker["several"]:
+            items.append(("Lineups", "Remember who has which cartridge", lambda: self.open_lineups(g)))
+        if items:
+            self.open_page(x["name"] if x else "More", "", items, x and (lambda p, *box: self.draw_save(tpak.about_save(x["path"], save), *box, there=save.exists())))
+
+    def ask_copy(self, x):
+        def named(who):
+            who = tpak.person(who)
+            if not who:
+                self.tell("Type a name first", "Use letters or numbers.")
+                return
+
+            def make(with_save):
+                got = {}
+
+                def work():
+                    got["path"] = tpak.new_copy(x["path"], x["system"], who, with_save)
+                    self.gb = tpak.scan_gb()
+
+                def done():
+                    self.pages = []
+                    new = next((i for i, y in enumerate(self.gb) if y["path"] == got["path"]), None)
+                    if self.picker and self.picker["several"] and new is not None:         # straight into this player's pak
+                        player = self.picker["player"]
+                        self.choose(player)
+                        at = [y["path"] for y in self.picker["items"]].index(got["path"]) if got["path"] in [y["path"] for y in self.picker["items"]] else None
+                        if at is not None:
+                            self.picker["sel"] = at
+                            self.pick()
+                            return
+                    self.say(f"Made {tpak.label(got['path'])}")
+                self.job(work, done, "Making the copy...")
+
+            has = tpak.save_file(x["path"], x["system"]).exists()
+            new = tpak.short_name(x["path"]).split(" (")[0]
+            self.dialog = {"title": f"Make {new} ({who})?", "sel": 0,
+                           "options": [("Start a new game", lambda: make(False))] + ([("Copy the save too", lambda: make(True))] if has else []) + [("Cancel", None)],
+                           "text": "It gets a save of its own. To see it in the Game Boy list as well, choose Update Gamelists in Batocera's Game Settings afterwards."}
+        self.ask_name("New Copy", f"Who is this {tpak.nice(x['path'])} for?", "Type a name, such as Page", named)
+
+    def open_older(self, x):
+        found = tpak.older_saves(x["path"], x["system"])
+        if not found:
+            self.tell("No older saves yet", "The app keeps a copy each time a linked save is about to change. Up to 20 for each game.")
+            return
+
+        def ask(path, when):
+            def go():
+                self.job(lambda: tpak.put_back(x["path"], x["system"], path), lambda: (self.pages.pop(), self.say("The older save is back")), "One moment...")
+            self.dialog = {"title": "Put this save back?", "sel": 1, "options": [("Put it back", go), ("Cancel", None)],
+                           "text": f"{x['name']} goes back to {self.when(when).replace('Today', 'today').replace('Yesterday', 'yesterday')}. The save from now is kept here too, so you can undo this. "
+                                   "Afterwards, choose Continue in the game. Don't load a save state: it would bring the other save back."}
+        self.open_page("Older Saves", x["name"], [(self.when(when), f"{about['trainer']}, {about['badges']} badge{'' if about['badges'] == 1 else 's'}, {about['played']}" if about else "A save from then",
+                                                   lambda path=path, when=when: ask(path, when)) for path, when, about in found],
+                       lambda p, *box: self.draw_save(found[p["sel"]][2], *box))
+
+    @staticmethod
+    def when(at):
+        days = (time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1)) - time.mktime(time.localtime(at)[:3] + (12, 0, 0, 0, 0, -1))) / 86400
+        day = {0: "Today", 1: "Yesterday"}.get(round(days)) or time.strftime("%d %b %Y", time.localtime(at)).lstrip("0")
+        return f"{day}, {time.strftime('%I:%M %p', time.localtime(at)).lstrip('0')}"
+
+    def open_lineups(self, g):
+        def items():
+            now, by = tpak.lineup_now(g["path"]), {x["path"]: x for x in self.gb}
+            rows = [("Keep this lineup", ", ".join(tpak.copy_name(c[0]) or tpak.short_name(c[0]) for c in now.values()), keep)] if now else []
+            page["who"] = [now] if now else []
+            for one in self.state.get("lineups", []):
+                carts = one["carts"]
+                if all(c[0] not in by or tpak.fits(g["pairs"], by[c[0]]) for c in carts.values()):      # a missing file is explained when it's used
+                    rows.append((one["name"], "In now" if carts == now else f"{len(carts)} cartridge{'' if len(carts) == 1 else 's'}", lambda one=one: ask(one)))
+                    page["who"].append(carts)
+            return rows
+
+        def again():
+            page["items"] = items()
+            page["sel"] = min(page["sel"], max(0, len(page["items"]) - 1))
+
+        def keep():
+            def named(name):
+                now = tpak.lineup_now(g["path"])
+                store = lambda: self.job(lambda: tpak.save_lineup(name, now), lambda: (again(), self.say(f"{name} is kept")), "One moment...")
+                if any(x["name"] == name for x in self.state.get("lineups", [])):
+                    self.dialog = {"title": f"Replace {name}?", "sel": 1, "options": [("Replace it", store), ("Cancel", None)], "text": "There already is a lineup with this name."}
+                else:
+                    store()
+            self.ask_name("New Lineup", "What should it be called?", "Type a name, such as Family Night", named)
+
+        def ask(one):
+            def use():
+                def done():
+                    if self.picker:
+                        self.choose(self.picker["player"])
+                    self.pages = []
+                    self.say(f"{one['name']} is plugged in")
+                self.job(lambda: tpak.use_lineup(g["path"], one["carts"], self.matches(g)), done, "Inserting the cartridges...")
+            drop = lambda: self.job(lambda: tpak.delete_lineup(one["name"]), again, "One moment...")
+            self.dialog = {"title": one["name"], "sel": 0, "options": [("Plug them in", use), ("Delete", drop), ("Cancel", None)],
+                           "text": f"This changes who has which cartridge in {g['name']}. Saves aren't touched."}
+
+        def side(p, x, y, w, h):
+            self.plate(PANEL, x, y, w, h, 20)
+            if not p["items"]:
+                return
+            who = p["who"][p["sel"]]
+            for i, n in enumerate("1234"):
+                cart = who.get(n)
+                self.text(f"Player {n}", x + 22, y + 18 + i * 58, 13, YELLOW, True)
+                self.text(tpak.label(cart[0]) if cart else "Empty", x + 22, y + 37 + i * 58, 17, INK if cart else MUTED, True, w=w - 44)
+                if cart and not Path(cart[0]).exists():
+                    self.text("This game was moved or deleted", x + 22, y + 58 + i * 58, 11, ORANGE, w=w - 44)
+
+        page = {"title": "Lineups", "note": g["name"], "sel": 0, "top": 0, "side": side,
+                "empty": "Plug in a cartridge for each player first. Then you can keep who has what here, and plug them all in at once next time."}
+        page["items"] = items()
+        self.pages.append(page)
+
+    def open_dex(self, path=None):
+        got = {}
+
+        def done():
+            dex = got["dex"]
+            if not dex["saves"]:
+                self.tell("Pokédex", "This needs a save from Red, Blue, Yellow, Gold, Silver or Crystal, but not the Japanese ones. Play and save first.")
+                return
+            views = ([None] if len(dex["saves"]) > 1 else []) + list(range(len(dex["saves"])))
+            at = next((i for i, s in enumerate(dex["saves"]) if s["path"] == path), views[0])
+            self.pages.append({"title": "Pokédex", "dex": dex, "views": views, "at": at, "everything": False, "sel": 0, "top": 0})
+            self.fill_dex()
+        self.job(lambda: got.update(dex=tpak.pokedex(self.gb)), done, "Reading your saves...")
+
+    def fill_dex(self):
+        p = self.pages[-1]
+        rows = tpak.dex_rows(p["dex"], p["at"])
+        p["count"] = sum(r[2] for r in rows), len(rows)
+        p["items"], p["sel"], p["top"] = [r for r in rows if p["everything"] or not r[2]], 0, 0
+
+    def dex_view(self, step):
+        p = self.pages[-1]
+        p["at"] = p["views"][(p["views"].index(p["at"]) + step) % len(p["views"])]
+        self.fill_dex()
+
+    def dex_everything(self):
+        self.pages[-1]["everything"] = not self.pages[-1]["everything"]
+        self.fill_dex()
+
+    def page_act(self, a):
+        p = self.pages[-1]
+        step = {"up": -1, "down": 1, "pgup": -8, "pgdn": 8}.get(a)
+        if step and p["items"]:
+            i, n = p["sel"] + step, len(p["items"])
+            p["sel"] = i % n if abs(step) == 1 else max(0, min(n - 1, i))
+        elif a == "back":
+            self.pages.pop()
+        elif "dex" in p:
+            if a in ("left", "right"):
+                self.dex_view(-1 if a == "left" else 1)
+            elif a == "alt":
+                self.dex_everything()
+        elif a == "ok" and p["items"]:
+            p["items"][p["sel"]][2]()
+
+    def draw_page(self):
+        p = self.pages[-1]
+        if "dex" in p:
+            self.draw_dex(p)
+            return
+        self.logo(p["title"], 22, 10, 38 if self.W > 800 else 32, self.W - 60)
+        y = 72
+        if p["note"]:
+            self.text(p["note"], 28, 62, 15, INK, w=self.W - 56)
+            y = 92
+
+        def row(item, x, y, w):
+            self.text(item[0], x, y + 7, 17, INK, True, w=w)
+            self.text(item[1]() if callable(item[1]) else item[1], x, y + 29, 12, MUTED, w=w)
+
+        def click(i):
+            if i == p["sel"]:
+                p["items"][i][2]()
+            else:
+                p["sel"] = i
+
+        w = (self.W - 48) * .5 if p["side"] else self.W - 64
+        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, y, w, self.H - y - 58, row, click)
+        if not p["items"]:
+            self.para(p["empty"], 28, y + 6, w - 8, 16, INK)
+        if p["side"]:
+            p["side"](p, 24 + w + 22, y, self.W - w - 70, self.H - y - 63)
+        self.hints(([("e", "Enter", "Choose", "ok")] if p["items"] else []) + [("s", "Esc", "Back", "back")])
+
+    def draw_save(self, about, x, y, w, h, there=True):
+        """What's in a save, beside a list."""
+        self.plate(PANEL, x, y, w, h, 20)
+        tx, tw = x + 22, w - 44
+        if not about:
+            self.para("The app can only look inside saves from Pokémon Red, Blue, Yellow, Gold, Silver and Crystal, and not the Japanese ones."
+                      if there else "No save yet.", tx, y + 18, tw, 15, MUTED)
+            return
+        self.text(about["trainer"], tx, y + 14, 24, YELLOW, True, w=tw)
+        self.text(f"{about['badges']} badge{'' if about['badges'] == 1 else 's'}, played {about['played']}", tx, y + 47, 14, INK, w=tw)
+        self.text(f"{about['caught']} of {about['of']} Pokémon caught", tx, y + 68, 14, INK, w=tw)
+        rh = min(48, (h - 104) / 6)
+        for i, (name, kind, level) in enumerate(about["team"]):
+            ty = y + 98 + i * rh
+            self.text(name, tx, ty, 17, INK, True, w=tw - 62)
+            self.text(f"Lv {level}" if kind else "", tx + tw, ty + 2, 14, YELLOW, True, align="right")
+            if rh >= 38 and kind and kind.upper() != name.upper():
+                self.text(kind, tx, ty + 21, 12, MUTED, w=tw)
+
+    def draw_dex(self, p):
+        self.logo("Pokédex", 22, 10, 38 if self.W > 800 else 32)
+        w, h, y = min(330, self.W * .42), 38, 20
+        x = self.W - 24 - w
+        self.plate(PLATE, x, y, w, h, h / 2)
+        name = "All saves together" if p["at"] is None else p["dex"]["saves"][p["at"]]["name"]
+        self.text(self.fit(name, 17, w - 72, True), x + w / 2, y + 8, 17, INK, True, align="center")
+        for side in (-1, 1) if len(p["views"]) > 1 else ():
+            cx, cy = x + w / 2 + side * (w / 2 - 20), y + h / 2
+            self.poly([((cx + side * 7) * self.s, cy * self.s), ((cx - side * 5) * self.s, (cy - 8) * self.s), ((cx - side * 5) * self.s, (cy + 8) * self.s)], YELLOW)
+            self.buttons.append((self.box(x if side < 0 else x + w / 2, y, w / 2, h), lambda side=side: self.dex_view(side)))
+        got, last = p["count"]
+        self.text(f"{got} of {last} caught, {last - got} to go", 28, 64, 16, MINT if got == last else INK, True, w=self.W - 56)
+
+        def row(r, x, y, w):
+            n, name, have, words = r
+            self.text(f"{n:03}", x, y + 9, 14, YELLOW, True)
+            self.tick(x + w - 22, y + 14, have, 21)
+            self.text(name, x + 48, y + 7, 17, INK, True, w=w - 80)
+            self.text("Caught" if have else words, x + 48, y + 29, 12, MINT if have else ORANGE if words.startswith(("Not in your", "Only")) else INK, w=w - 80)
+
+        p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 96, self.W - 64, self.H - 154, row, lambda i: p.update(sel=i))
+        if not p["items"]:
+            self.text("Complete!", self.W / 2, self.H / 2 - 20, 34, YELLOW, True, align="center")
+        hints = [("w", "A", "Only missing" if p["everything"] else "Show all", "alt"), ("L1", "PgUp", "", "pgup"), ("R1", "PgDn", "Jump", "pgdn")]
+        self.hints(hints + [("s", "Esc", "Back", "back")])
 
     # ------------------------------------------------------------- moving Pokemon
     def open_mover(self):
@@ -714,9 +1024,13 @@ class App:
         self.after_closing(f"python3 '{tpak.__file__}' menu-on now; batocera-es-swissknife --restart")
         self.running = False
 
+    def inside(self):
+        """Whether a screen other than the main one is open."""
+        return bool(self.pages or self.naming or self.picker or self.real or self.guide or self.mover or self.report)
+
     def offer_update(self):
         """When a newer release was found, ask as soon as nothing else is on screen."""
-        if not self.newer or self.busy or self.dialog or self.picker or self.real or self.guide or self.mover or self.report:
+        if not self.newer or self.busy or self.dialog or self.inside():
             return
         new, self.newer = self.newer, None
         if self.state.get("skip_update") == new:
@@ -793,8 +1107,15 @@ class App:
                     fn()
             return
         if a in ("l1", "r1"):                                  # a pad's shoulder buttons
-            inside = self.picker or self.real or self.guide or self.mover or self.report
-            a = ("pgup" if a == "l1" else "pgdn") if inside else "move" if a == "l1" else "report"
+            a = ("pgup" if a == "l1" else "pgdn") if self.inside() else "move" if a == "l1" else "report"
+        if a == "restart":                                     # the R key
+            a = "alt" if self.inside() or not self.restart else a
+        if self.writing():
+            self.write_act(a)
+            return
+        if self.pages:
+            self.page_act(a)
+            return
         if self.report and self.report["step"] != "pick":
             self.report_act(a)
             return
@@ -825,6 +1146,8 @@ class App:
                 self.toggle_cart()
             elif a == "alt" and self.gb:
                 self.toggle_all()
+            elif a == "guide":
+                self.open_more()
         elif self.real:
             if a == "ok" and items:
                 items[view["sel"]][2]()
@@ -851,12 +1174,14 @@ class App:
         elif a == "move":
             self.open_mover()
         elif a == "report":
-            self.report = {"step": "pick", "items": report.PROBLEMS, "sel": 0, "top": 0, "text": "", "key": [1, 0]}
+            self.open_report()
         elif a == "ok":
             self.choose()
         elif a == "eject":
             self.eject()
-        elif a == "alt" and self.restart:
+        elif a == "alt":
+            self.open_tools()
+        elif a == "restart":
             self.ask_restart()
         elif a == "back":
             self.running = False
@@ -1249,7 +1574,7 @@ class App:
 
     def animate(self):
         """Repaint only the cartridges, so this stays light on small boards."""
-        if self.still and self.stage and not (self.busy or self.dialog or self.picker or self.real or self.guide or self.mover):
+        if self.still and self.stage and not (self.busy or self.dialog or self.inside()):
             rc = self.still[1]
             self.screen.blit(self.still[0], rc)
             self.screen.set_clip(rc)
@@ -1281,7 +1606,12 @@ class App:
     def draw(self):
         self.buttons, self.stage, self.still = [], None, None
         self.screen.blit(self.backdrop, (0, 0))
-        if self.mover:
+        if self.naming:
+            self.logo(self.naming["title"], 22, 10, 38 if self.W > 800 else 32)
+            self.draw_writer(self.naming["ask"], self.naming["empty"])
+        elif self.pages:
+            self.draw_page()
+        elif self.mover:
             self.draw_mover()
         elif self.picker:
             self.draw_picker()
@@ -1319,8 +1649,8 @@ class App:
         y = 76
         if self.restart:
             rc = self.plate(PLATE, 24, y, self.W - 48, 42, 14)
-            self.text("Game Boy Cartridge isn't in Advanced Game Options yet. Press here or R to restart the menu." if self.W > 900 else
-                      "Press here or R to get the cartridge option in the game menu.", 44, y + 10, 17, INK, True, w=self.W - 90)
+            self.text("Game Boy Cartridge isn't in Advanced Game Options yet. Press here or open Tools." if self.W > 900 else
+                      "Open Tools to get the cartridge option in the game menu.", 44, y + 10, 17, INK, True, w=self.W - 90)
             self.buttons.append((rc, self.ask_restart))
             y += 50
         if not self.n64:
@@ -1333,7 +1663,7 @@ class App:
                     text = "You have Transfer Pak games from another region. Press left or right to change the region."
                 self.text(title, self.W / 2, y + 98, 25, YELLOW, True, align="center")
                 self.para(text, self.W / 2 - 260, y + 148, 520, 16, INK, "center")
-            self.hints([("START", "G", "Guide", "guide"), ("R1", "B", "Report a problem", "report"), ("s", "Esc", "Close", "back")])
+            self.hints([("START", "G", "Guide", "guide"), ("w", "A", "Tools", "alt"), ("s", "Esc", "Close", "back")])
             return
         lw = (self.W - 48) * .4
         links = self.state["links"]
@@ -1357,10 +1687,7 @@ class App:
         hints = [("e", "Enter", "Choose", "ok")]
         if g["path"] in links:
             hints.append(("n", "Del", "Eject", "eject"))
-        if self.restart:
-            hints.append(("w", "R", "Restart", "alt"))
-        hints += [("START", "G", "Guide", "guide"), ("L1", "M", "Move Pokémon" if self.W > 900 and not self.restart else "Move", "move"),
-                  ("R1", "B", "Report", "report")]
+        hints += [("w", "A", "Tools", "alt"), ("START", "G", "Guide", "guide")]
         self.hints(hints + [("s", "Esc", "Close", "back")])
 
     def draw_mover(self):
@@ -1414,11 +1741,14 @@ class App:
                 ok, line = False, "The save could not be read."
             ty = self.para(line, tx, ty, tw, 19, MINT if ok else ORANGE, bold=True) + 5
             save = Path(link["save"])
-            if link["ram"] and save.exists():
-                when = time.strftime("%d %b %Y, %H:%M", time.localtime(save.stat().st_mtime))
-                ty = self.para(f"Last changed {when}", tx, ty, tw, 13)
+            if link["ram"] and save.exists() and not link.get("players"):
+                when = self.when(save.stat().st_mtime).replace("Today", "today").replace("Yesterday", "yesterday")
+                about = tpak.save_line(link["gb"], link["system"], save)
+                ty = self.para(f"{about}. Saved {when}" if about else f"Last changed {when}", tx, ty, tw, 13)
             several = self.several(g)
-            for player, cart in tpak.carts_in(link).items() if link.get("players") else ():
+            if link.get("players") and h < 420:                # a small screen: all on one line
+                ty = self.para("Players: " + ", ".join(tpak.copy_name(c["gb"]) or tpak.short_name(c["gb"]) for c in tpak.carts_in(link).values()), tx, ty, tw, 14, INK, bold=True)
+            for player, cart in tpak.carts_in(link).items() if link.get("players") and h >= 420 else ():
                 ty = self.para(f"Player {player}: {tpak.label(cart['gb'])}", tx, ty, tw, 14, INK, bold=True)
             tower = g["rule"] in ("gen1", "gen12")             # both Stadiums have it, except Japan's very first one
             if tower and ty < y + h - 92:
@@ -1476,7 +1806,8 @@ class App:
             self.text(x["name"], px, y + 7, 17, INK, True, w=w - tw - 20)
             owner = next((n for n, c in tpak.carts_in(link).items() if c["gb"] == x["path"]), None) if link else None
             if owner:
-                sub, color = "In the pak now" if owner == p["player"] and not p["several"] else f"In player {owner}'s pak", YELLOW
+                about = tpak.save_line(x["path"], x["system"])
+                sub, color = ("In the pak now" if owner == p["player"] and not p["several"] else f"In player {owner}'s pak") + (f". {about}" if about else ""), YELLOW
             elif not tpak.fits(g["pairs"], x):
                 sub, color = "Not made for this N64 game", ORANGE
             elif not tpak.same_region(g["region"], x):
@@ -1484,7 +1815,7 @@ class App:
             elif x["ram"] == 0:
                 sub, color = "No save on this cartridge", MUTED
             elif tpak.save_file(x["path"], x["system"]).exists():
-                sub, color = "Has a save", MINT
+                sub, color = tpak.save_line(x["path"], x["system"]) or "Has a save", MINT
             else:
                 sub, color = "No save yet", MUTED
             self.text(sub, px, y + 29, 12, color, w=w - tw - 20)
@@ -1509,6 +1840,8 @@ class App:
             hints.append(("SELECT", "J", "Unload" if x["path"] in link.get("loaded", ()) else "Load", "japan"))
         if self.gb:
             hints.append(("w", "A", "Show matching" if p["all"] else "Show all", "alt"))
+        if x and (not (real or none) or p["several"]):
+            hints.append(("START", "G", "More", "guide"))
         if not [i for i in p["items"] if i not in (REAL, NONE)]:                               # nothing fits: say what would
             works = self.works_with(g)
             self.plate(PANEL, 24, 160, self.W - 48, 150, 18)
@@ -1745,7 +2078,7 @@ KEYS = {
     pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left", pygame.K_RIGHT: "right",
     pygame.K_PAGEUP: "pgup", pygame.K_PAGEDOWN: "pgdn", pygame.K_RETURN: "ok", pygame.K_KP_ENTER: "ok",
     pygame.K_SPACE: "ok", pygame.K_ESCAPE: "back", pygame.K_BACKSPACE: "back", pygame.K_DELETE: "eject",
-    pygame.K_a: "alt", pygame.K_r: "alt", pygame.K_g: "guide", pygame.K_p: "eject", pygame.K_j: "japan", pygame.K_m: "move", pygame.K_b: "report",
+    pygame.K_a: "alt", pygame.K_r: "restart", pygame.K_g: "guide", pygame.K_p: "eject", pygame.K_j: "japan", pygame.K_m: "move", pygame.K_b: "report",
 }
 
 
@@ -1771,7 +2104,7 @@ def main():
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 app.running = False
-            elif e.type == pygame.KEYDOWN and app.report and app.report["step"] == "write" and not app.dialog and not app.busy \
+            elif e.type == pygame.KEYDOWN and app.writing() and not app.dialog and not app.busy \
                     and e.key not in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
                 app.typed(e)
             elif e.type == pygame.KEYDOWN and e.key in KEYS and (e.key != pygame.K_p or app.guide or app.mover):

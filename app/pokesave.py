@@ -25,15 +25,17 @@ CODES = {c: b for b, c in LETTERS.items() if len(c) == 1}
 
 # where things are, per game
 RBY = {"gen": 1, "sum": (0x2598, 0x3523, 0x3523), "trainer": 0x2598, "party": 0x2F2C, "current": 0x284C, "open_box": 0x30C0,
-       "boxes": [0x4000 + i * 0x462 for i in range(6)] + [0x6000 + i * 0x462 for i in range(6)], "caught": 0x25A3, "seen": 0x25B6}
+       "boxes": [0x4000 + i * 0x462 for i in range(6)] + [0x6000 + i * 0x462 for i in range(6)], "caught": 0x25A3, "seen": 0x25B6, "badges": (0x2602, 1), "hours": (0x2CED, 1), "minutes": 0x2CEF}
 GS = {"gen": 2, "sum": (0x2009, 0x2D69, 0x2D69), "trainer": 0x200B, "party": 0x288A, "current": 0x2724, "open_box": 0x2D6C,
-      "boxes": [0x4000 + i * 0x450 for i in range(7)] + [0x6000 + i * 0x450 for i in range(7)], "caught": 0x2A4C, "seen": 0x2A6C,
+      "boxes": [0x4000 + i * 0x450 for i in range(7)] + [0x6000 + i * 0x450 for i in range(7)], "caught": 0x2A4C, "seen": 0x2A6C, "badges": (0x23E4, 2), "hours": (0x2053, 2), "minutes": 0x2055,
       # the game's second copy of the save, which it renews itself each time it loads: (from, to, bytes)
       "copies": ((0x2000, 0x7E30, 9), (0x2009, 0x15C7, 0x226), (0x222F, 0x3D96, 0x1AA), (0x23D9, 0x0C6B, 0x47D), (0x2856, 0x7E39, 0x34),
                  (0x288A, 0x10E8, 0x4DF), (0x2D69, 0x7E6D, 3))}
 CRYSTAL = {**GS, "sum": (0x2009, 0x2B83, 0x2D0D), "party": 0x2865, "current": 0x2700, "open_box": 0x2D10, "caught": 0x2A27, "seen": 0x2A47,
+           "badges": (0x23E5, 2), "hours": (0x2052, 2), "minutes": 0x2054,
            "copies": ((0x2000, 0x1200, 0xB83), (0x2D0D, 0x1F0D, 3))}
 GAMES = {"POKEMON RED": RBY, "POKEMON BLUE": RBY, "POKEMON YEL": RBY, "POKEMON_GLD": GS, "POKEMON_SLV": GS, "PM_CRYSTAL": CRYSTAL}
+VERSIONS = {"POKEMON RED": "Red", "POKEMON BLUE": "Blue", "POKEMON YEL": "Yellow", "POKEMON_GLD": "Gold", "POKEMON_SLV": "Silver", "PM_CRYSTAL": "Crystal"}
 SIZES = {(1, "party"): 44, (1, "box"): 33, (2, "party"): 48, (2, "box"): 32}
 
 
@@ -46,6 +48,15 @@ def layout(title, japan):
     if japan or title.endswith("K") and title.startswith(("POKEMON_", "PM_")) and len(title) == 15:   # the last letter is the language
         return None
     return next((where for name, where in GAMES.items() if title.startswith(name)), None)
+
+
+def version(title, japan):
+    """Which game it is, such as "Red". None for one this can't handle."""
+    return next((v for name, v in VERSIONS.items() if title.startswith(name)), None) if layout(title, japan) else None
+
+
+def kind(species):
+    return NAMES[species].title().replace("'D", "'d").replace("♀", " F").replace("♂", " M").replace("Mr.M", "Mr. M").replace("Ho-oh", "Ho-Oh")
 
 
 def decode(raw):
@@ -84,7 +95,7 @@ class Mon:
 
     @property
     def kind(self):
-        return NAMES[self.species].title().replace("'D", "'d").replace("♀", " F").replace("♂", " M") if self.species else "Unknown"
+        return kind(self.species) if self.species else "Unknown"
 
     @property
     def item(self):
@@ -174,6 +185,20 @@ class Save:
             elif not self.all_boxes:
                 continue
             self.places[f"Box {i + 1}"] = self._read("box", at, 20)
+
+    @property
+    def badges(self):
+        at, n = self.w["badges"]
+        return sum(b.bit_count() for b in self.data[at:at + n])
+
+    @property
+    def played(self):
+        at, n = self.w["hours"]
+        return f"{int.from_bytes(self.data[at:at + n], 'big')}:{self.data[self.w['minutes']]:02}"
+
+    def dex(self, which="caught"):
+        """The numbers of the Pokemon this save has caught, or "seen"."""
+        return {i + 1 for i in range(151 if self.gen == 1 else 251) if self.data[self.w[which] + (i >> 3)] >> (i & 7) & 1}
 
     def _inverse(self, start, end):
         return ~sum(self.data[start:end]) & 0xFF

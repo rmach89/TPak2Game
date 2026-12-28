@@ -41,6 +41,7 @@ from pathlib import Path
 
 import esmenu
 import pokesave
+import pokewhere
 import realpak
 from guide import EXCLUSIVE_RULES, REGIONS
 from n64db import N64_CRC
@@ -648,6 +649,90 @@ def backup(path, folder, always_note=""):
     return dest
 
 
+def older_saves(rom, system):
+    """The kept copies of a game's save, newest first: [(path, when, what's in it)]. Leaves out the ones that are the same as the save now."""
+    save = save_file(rom, system)
+    now, found, seen = digest(save), [], set()
+    for path in sorted((BACKUPS / system / save.stem).glob("*"), reverse=True):
+        when = re.match(r"\d{8}-\d{6}", path.name)
+        same = digest(path)
+        if not when or path.suffix not in (".srm", ".sav") or same == now or same in seen or blank(path.read_bytes()):
+            continue
+        seen.add(same)
+        with contextlib.suppress(ValueError):
+            found.append((str(path), time.mktime(time.strptime(when[0], "%Y%m%d-%H%M%S")), about_save(rom, path)))
+    return found
+
+
+def put_back(rom, system, path):
+    """Use an older save again. The one from now goes to the backups, so this can be undone."""
+    not_playing("put an older save back")
+    data = Path(path).read_bytes()
+    with locked():
+        state = load_state()
+        use_save(state, str(rom), system, data, "an older save was put back")
+        save_state(state)
+    log(f"put back {path} for {rom}")
+
+
+def person(text):
+    """What was typed, as it can go in a file name."""
+    return re.sub(r"\s+", " ", re.sub(r"[^\w '-]", "", text)).strip()
+
+
+def new_copy(rom, system, who, with_save=False):
+    """A copy of a Game Boy game for someone else, such as "Pokemon Blue (USA) (Page).gb". Returns its path."""
+    rom, who = Path(rom), person(who)
+    if not who:
+        raise PakError("Type a name first.")
+    cart, info = ready_cart(rom)
+    old = copy_name(rom)
+    stem = rom.stem.replace(f"({old})", "").strip() if old and f"({old})" in rom.stem else rom.stem
+    ext = rom.suffix if rom.suffix.lower() in GB_EXTS else f".{system}"
+    new = rom.with_name(f"{re.sub(chr(32) + '{2,}', ' ', stem)} ({who}){ext}")
+    if copy_name(new) != who:
+        raise PakError(f'"{who}" already means something in file names. Pick another name.')
+    if any(p.stem.lower() == new.stem.lower() for p in new.parent.iterdir()):
+        raise PakError(f"There already is a {label(new)}. Pick another name.")
+    save, mine = save_file(new, system), save_file(rom, system)
+    if save.exists():
+        raise PakError(f"There already is a save for {label(new)}, from a game that's gone. Pick another name.")
+    not_playing("make a copy")
+    write_atomic(new, Path(cart).read_bytes())
+    if with_save and mine.is_file():
+        write_atomic(save, mine.read_bytes())
+    log(f"copied {rom} -> {new}{' with its save' if with_save else ''}")
+    return str(new)
+
+
+def about_save(rom, path):
+    """What's in a Pokemon save, or None when that can't be told: a dict for the screens."""
+    path = Path(path)
+    try:
+        at = path.stat()
+    except OSError:
+        return None
+    key = (str(path), at.st_mtime_ns, at.st_size, str(rom))
+    if key not in KNOWN_SAVES:
+        KNOWN_SAVES[key], info = None, gb_header(rom)
+        where = info and pokesave.layout(info["title"], info["japan"])
+        if where:
+            with contextlib.suppress(pokesave.CantMove, IndexError, OSError):
+                s = pokesave.Save(path.read_bytes(), where)
+                KNOWN_SAVES[key] = {"trainer": s.trainer, "badges": s.badges, "played": s.played, "caught": len(s.dex()), "of": 151 if s.gen == 1 else 251,
+                                    "team": [(m.name, "" if m.egg else m.kind, m.level) for m in s.places["Party"]]}
+    return KNOWN_SAVES[key]
+
+
+KNOWN_SAVES = {}
+
+
+def save_line(rom, system, path=None):
+    """One line about a save, such as "RED, 3 badges, 14:05"."""
+    about = about_save(rom, path or save_file(rom, system))
+    return f"{about['trainer']}, {about['badges']} badge{'' if about['badges'] == 1 else 's'}, {about['played']}" if about else ""
+
+
 def backup_folder(link):
     return f'{link["system"]}/{Path(link["save"]).stem}'
 
@@ -958,6 +1043,50 @@ def remove_sides(n64, link):
     for side, mode in ((rom_side, link.get("rom_mode")), (save_side, link["mode"])):
         if side.is_symlink() or (mode == "copy" and side.is_file()):
             side.unlink()
+
+
+# ---------------------------------------------------------------- lineups: who has which cartridge
+def lineup_now(n64):
+    """The cartridges that are in now, the way a lineup keeps them."""
+    link = load_state()["links"].get(str(n64))
+    return {str(p): [c["gb"], c["system"]] for p, c in carts_in(link).items()} if link else {}
+
+
+def save_lineup(name, carts):
+    """Keep who has which cartridge under a name. One with the same name is replaced."""
+    with locked():
+        state = load_state()
+        state["lineups"] = sorted([x for x in state.get("lineups", []) if x["name"] != name] + [{"name": name, "carts": carts}], key=lambda x: norm(x["name"]))
+        save_state(state)
+
+
+def delete_lineup(name):
+    with locked():
+        state = load_state()
+        state["lineups"] = [x for x in state.get("lineups", []) if x["name"] != name]
+        save_state(state)
+
+
+def use_lineup(n64, carts, matches=()):
+    """Plug in every cartridge of a lineup, and take out the ones that aren't in it."""
+    for gb, _ in carts.values():                               # all or nothing: look at every one before anything changes
+        if not Path(gb).exists():
+            raise PakError(f"{label(gb)} was moved or deleted, so nothing was changed.")
+        ready_cart(gb)
+    link = load_state()["links"].get(str(n64))
+    for player in OTHERS:                                      # out first: a cartridge may go from one player to another
+        if link and str(player) in link.get("players", {}):
+            set_player(n64, player, None, None)
+    first = carts.get("1") or next(iter(carts.values()))
+    n64 = insert(n64, *first, matches)
+    if "1" not in carts:
+        with locked():
+            state = load_state()
+            state["links"][n64]["out"] = True
+            save_state(state)
+    for player, (gb, system) in carts.items():
+        if player != "1":
+            set_player(n64, int(player), gb, system)
 
 
 def eject(n64):
@@ -1798,6 +1927,57 @@ def game_running():
     return False
 
 
+def not_playing(what):
+    if game_running():
+        raise PakError(f"A game is still running. Save in the game, quit it, and then {what}.")
+
+
+def pokedex(gb):
+    """What every Pokemon save here has: {"saves": [{"name", "version", "caught", "has": {number: place}}], "versions": [the games that are here]}"""
+    saves, versions = [], []
+    for x in gb:
+        version = pokesave.version(x["title"], x["japan"])
+        if version and version not in versions:
+            versions.append(version)
+        game = open_pokemon(x["path"], x["system"]) if version and Path(x["path"]).suffix.lower() != ".7z" else None
+        if game:
+            has = {}
+            for place, mons in game["save"].places.items():
+                for m in mons:
+                    if not m.egg and m.species:
+                        has.setdefault(m.species, place)
+            saves.append({"path": x["path"], "name": short_name(x["path"]), "version": version, "gen": game["save"].gen, "caught": game["save"].dex(), "has": has})
+    played = [s["version"] for s in saves]
+    return {"saves": saves, "versions": sorted(versions, key=lambda v: v not in played)}
+
+
+def dex_rows(dex, which=None):
+    """[(number, name, whether it's there, where to get it)] for one save, or for all of them together."""
+    mine = [dex["saves"][which]] if which is not None else dex["saves"]
+    got = set().union(*(s["caught"] for s in mine))
+    last = max((251 if s["gen"] == 2 else 151 for s in mine), default=0)
+    first = list(dict.fromkeys(s["version"] for s in mine))
+    rows = []
+    for n in range(1, last + 1):
+        words = ""
+        if n not in got:
+            # one that another save has can be moved here. Going by what's in its boxes, not by what it once caught
+            holder = which is not None and next((s for s in dex["saves"] if s is not mine[0] and n in s["has"]), None)
+            here = [v for v in first if pokewhere.where(v, n)]
+            other = [v for v in dex["versions"] if v not in first and pokewhere.where(v, n)]
+            if holder:
+                words = f"In {holder['name']}, {holder['has'][n] if holder['has'][n] != 'Party' else 'party'}: use Move Pokémon"
+            elif here:
+                words = pokewhere.where(here[0], n) if which is not None else f"{here[0]}: {pokewhere.where(here[0], n)}"
+            elif other:
+                words = f"{other[0]}: {pokewhere.where(other[0], n)}"
+            else:
+                need = [v for v in pokewhere.WHERE if pokewhere.where(v, n)]
+                words = f"Not in your games. It's in {need[0] if len(need) == 1 else ', '.join(need[:-1]) + ' and ' + need[-1]}" if need else "Only from events"
+        rows.append((n, pokesave.kind(n), n in got, words))
+    return rows
+
+
 def open_pokemon(rom, system):
     """One Pokemon game and its save, ready for the Move screen. None when it isn't one or has no usable save."""
     info = gb_header(rom)
@@ -1823,8 +2003,7 @@ def pokemon_games(gb):
 
 def move_pokemon(a, place, index, b, there, evolve=False):
     """Move one Pokemon from game a to game b. Returns (a, b) as they are now."""
-    if game_running():
-        raise PakError("A game is still running. Save in the game, quit it, and then move Pokémon.")
+    not_playing("move Pokémon")
     with locked():
         for g in (a, b):
             if save_file(g["path"], g["system"]).read_bytes() != g["data"]:

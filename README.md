@@ -55,15 +55,17 @@ In both Pokémon Stadiums, Mario Golf and Mario Tennis, every player can have a 
 
 *Pokémon Stadium reading four cartridges on that machine. Players 2 to 4 are renamed copies of one save, made for a test.*
 
-**Everyone needs a copy of their own**, because two players can't share a save. Copy the game's file and add a name:
+**Everyone needs a copy of their own**, because two players can't share a save. The app makes them: in a player's list, go to the
+game, press **Start** (or G) for **More**, choose **New copy** and type a name. `Pokemon Blue (Page).gb` is made and goes straight
+into that player's pak, with a new game or a copy of your save. You can also copy and rename the file yourself.
 
-```
-Pokemon Blue (Rick).gb
-Pokemon Blue (Page).gb
-Pokemon Blue (Zach).gb
-```
+Each copy is a game of its own with its own save. If it isn't in the Game Boy list, choose **Update Gamelists** in Batocera's
+Game Settings.
 
-Each copy is a game of its own in the Game Boy list, with its own save.
+**Lineups** remember who has which cartridge. Keep one as "Family Night", and next time it plugs them all in at once. They're under
+**Tools**, and under **More** in the cartridge list.
+
+![Lineups](images/lineups.png)
 
 Mario Golf and Mario Tennis with two or more cartridges open in Batocera's standalone Mupen64Plus instead of RetroArch,
 because RetroArch's version has room for only one. With one cartridge nothing changes for them.
@@ -83,6 +85,24 @@ four players and GB Tower all use it. Batocera's own emulators aren't changed, a
 
 > **New in 1.3.** Tested on one real machine with Pokémon Stadium (USA) and Pokémon Yellow. Pokémon Stadium 2 hasn't been tried.
 
+### Tools
+
+Press the **left button** (or A) on the main screen.
+
+- **Game Boy saves** shows what's in a Pokémon save: trainer, badges, play time, Pokémon caught and the team. Works with Red, Blue,
+  Yellow, Gold, Silver and Crystal, but not the Japanese versions. You can also make a copy for someone here.
+- **Put back an older save.** Pick a game under Game Boy saves. The app keeps up to 20 older copies of each linked save, and shows the
+  date and what's in them. The save from now is kept too, so you can undo it.
+- **Pokédex** lists what you're still missing and where to get it, for one save or all of them together. If another save has it, it says
+  which box it's in, so you can bring it over with Move Pokémon.
+- **Lineups**, **Move Pokémon** and **Report a problem** are here as well.
+
+![Older saves with what's in them](images/older.png)
+
+![The Pokédex, with where to find each Pokémon](images/pokedex.png)
+
+> **New in 1.4**, and covered by automated tests only. The Pokédex names one good place for each Pokémon, not every place.
+
 ### Controls
 
 Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the **arrow keys** (not WASD).
@@ -90,18 +110,18 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 | Pad | Key | |
 |---|---|---|
 | Up / down | ↑ ↓ | Move through the list |
-| Left / right | ← → | Change region (main screen and guide), change player (cartridge list), switch sides (Move Pokémon), pick a button (pop-ups) |
+| Left / right | ← → | Change region (main screen and guide), change player (cartridge list), change save (Pokédex), switch sides (Move Pokémon), pick a button (pop-ups) |
 | Right button | Enter or Space | Choose |
 | Bottom button | Esc or Backspace | Go back |
 | Top button | Del | Eject; in the cartridge list, take out the selected player's cartridge |
 | Top button | P | Get pictures (guide); switch to another game (Move Pokémon) |
-| Left button | A | Show all or only matching games in the cartridge list |
-| Left button | R | Restart the game menu, when the app offers it |
+| Left button | A | Tools (main screen); show all or only matching games (cartridge list), or all Pokémon (Pokédex) |
+| | R | Restart the game menu, when the app offers it. It's in Tools too |
 | L1 / R1 | Page Up / Page Down | Jump through a long list; change box (Move Pokémon) |
 | L1 | M | Move Pokémon (from the main screen) |
 | Select | J | Show Japan-only games too; load or unload a cartridge in the list |
 | R1 | B | Report a problem (from the main screen) |
-| Start | G | Game Guide |
+| Start | G | Game Guide (main screen); More, for the selected cartridge (cartridge list) |
 
 ## What it does
 
@@ -110,7 +130,7 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 - **Several cartridges per game.** Every matching game you own is loaded for swapping, and you can untick any. Pick one in
   the N64 game's Advanced Game Options and it's plugged in when the game starts. Only Transfer Pak games get the option.
 - **Backups.** Up to 20 older copies of each linked save. If Pokémon Stadium closes halfway through saving, the last good
-  save is put back.
+  save is put back by itself. You can put any of them back under [Tools](#tools).
 - **Regions.** Shows games for the USA, Europe or Japan.
 - **Game guide.** Every pairing, what it unlocks, and which ones you own.
 - **Cartridge pictures.** Uses the cartridge pictures in your library, and can get missing ones from
@@ -120,8 +140,8 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 
 ![Choosing and loading cartridges](images/choose.png)
 
-It only reads your `gamelist.xml` files. In your ROM folders it adds two links beside each linked N64 game, and an
-unpacked copy if that game was zipped (it asks first). Eject removes the links and puts the game's settings back.
+It only reads your `gamelist.xml` files. In your ROM folders it adds two links beside each linked N64 game, an
+unpacked copy if that game was zipped (it asks first), and the copies you make with New copy. Eject removes the links and puts the game's settings back.
 
 ## Real cartridges
 
@@ -249,6 +269,8 @@ To publish a new version, raise the number in `app/version.txt` and push to `mai
 release that `install.sh`, the app's update check, BUA and SBUA all download. If the app changed and the number didn't, the
 check fails to remind you.
 
+`tools/make_where.py` makes the Pokédex's list of places from pret's projects.
+
 `bua/` holds the add-on for [BUA](https://github.com/batocera-unofficial-addons/batocera-unofficial-addons) and
 [SBUA](https://github.com/KevoBato/sbua). `python3 bua/make.py /path/to/their/repo` puts it into a local copy. It isn't in
 either of them yet.
@@ -269,7 +291,7 @@ GPL-2.0-or-later, see [LICENSE](LICENSE). Written with Claude.
 - How the raphnet adapters and the Transfer Pak are spoken to was learned from the published source of
   [raphnet's tools](https://github.com/raphnet/gcn64tools) and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core).
   This app has its own code for it. Please don't send questions about this app to raphnet.
-- Where Pokémon saves keep things, and the numbers in `pokedata.py`, come from the research of
+- Where Pokémon saves keep things, the numbers in `pokedata.py`, and where each Pokémon is found, come from the research of
   [pret](https://github.com/pret). The results were checked with [PKHeX](https://github.com/kwsch/PKHeX), which isn't included.
 - Cartridge pictures: ScreenScraper and its contributors.
 
