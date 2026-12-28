@@ -3,8 +3,10 @@
 # TPak2Game: Game Boy games in N64 Transfer Pak games, with one shared save.
 # By rmach89: https://github.com/rmach89/TPak2Game (GPL-2.0-or-later)
 #
-# The program is TPak2Game's official release on GitHub (Python source, no
-# binaries), so BUA's Updater sees every new version. What Batocera itself runs
+# The program is TPak2Game's official release on GitHub, so BUA's Updater sees
+# every new version. It's Python source, plus three emulator files for Pokemon
+# Stadium's GB Tower on x86_64: a newer Mupen64Plus core and the cxd4 plugin,
+# built from public source by engine/build.sh in that repository. What Batocera itself runs
 # at boot and around games, and the launcher, are in this folder's extra/.
 # It uses Batocera's own Python, pygame and Mupen64Plus-Next, so it runs on
 # x86_64 and ARM64.

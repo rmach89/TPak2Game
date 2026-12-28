@@ -73,7 +73,8 @@ def computer():
         cards = subprocess.run(["lspci", "-mm"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10, check=False).stdout
         lines += ["Graphics " + " ".join(re.findall(r'"([^"]*)"', c)[1:3]) for c in cards.splitlines() if re.search(r'"(VGA|3D|Display)', c)]
     lines.append(f"One-player emulator: {'yes' if tpak.core_available() else 'missing'}. Several players: "
-                 f"{'yes' if tpak.VIDEO.exists() else 'missing'}. Menu option: {'yes' if tpak.esmenu.available() else 'not possible'}")
+                 f"{'yes' if tpak.VIDEO.exists() else 'missing'}. Menu option: {'yes' if tpak.esmenu.available() else 'not possible'}. "
+                 f"GB Tower: {'yes' if tpak.ENGINE_VIDEO.exists() and tpak.engine_loads() else 'not possible'}")
     return lines
 
 
@@ -88,6 +89,8 @@ def cartridges():
             lines.append(f"  player {player}: {Path(cart['gb']).name} ({cart['system']}, needs {cart['ram']}, {size})")
         with contextlib.suppress(OSError):
             lines.append("  status: " + tpak.status(n64, link)[1])
+            if tpak.has_tower(n64):
+                lines.append("  GB Tower: " + tpak.tower(n64))
         settings = {opt: tpak.conf_get(key) for opt, key in tpak.conf_keys(n64).items()}
         lines.append(f"  {link['mode']}, " + ", ".join(f"{k}={v}" for k, v in settings.items()))
     return lines or ["", "No cartridges plugged in"]

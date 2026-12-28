@@ -18,7 +18,7 @@ if emu=='mupen64plus':
     d=os.environ['TPAK_USERDATA']+'/system/configs/mupen64'; os.makedirs(d,exist_ok=True); p=d+'/mupen64plus.cfg'
     c=configparser.ConfigParser(interpolation=None); c.optionxform=str; c.read(p)
     c.read_dict({'Core':{'SaveSRAMPath':'/real/saves','R4300Emulator':'2'},'Input-SDL-Control1':{'plugged':'True','plugin':'2','device':'0'},'Input-SDL-Control2':{'plugged':'False'}}); c.write(open(p,'w'))
-    r=subprocess.run([os.environ['TPAK_BIN']+'/mupen64plus','--gfx','x','--configdir',d,'--datadir',d,rom]).returncode
+    r=subprocess.run([os.environ['TPAK_BIN']+'/mupen64plus','--corelib','/usr/lib/c.so','--gfx','x','--configdir',d,'--datadir',d,rom]).returncode
 if not os.environ.get('T_NOHOOK'): subprocess.run([*H,'gameStop','n64',emu,core,rom],check=True)
 sys.exit(r)
 '''
@@ -159,3 +159,29 @@ def test_menu_names_fit(t,tmp_path):
     c=[tmp_path/x for x in ('Pokemon - Yellow Version - Special Pikachu Edition (USA).gb','Pokemon - Yellow Version - Special Pikachu Edition (Europe).gb','Pokemon - Red Version (USA).gb','Pokemon Red (Page).gb')]
     for x in c: x.touch()
     n=[a for a,_ in t.loaded_carts({'loaded':[str(x) for x in c],'gb':''})]; assert len(set(n))==4 and 'Pokemon Red' in n and 'Pokemon Red (Page)' in n
+@pytest.fixture
+def e(m,monkeypatch):
+    monkeypatch.setenv('TPAK_ENGINE_LOADS','yes'); m.engine_loads.cache_clear(); m.ENGINE_VIDEO.touch(); return m
+def test_stadium_alone_uses_the_engine(e):
+    t=e; U=t.U; setup(t,1); t.menu_on(True); assert t.tower(U/ST)=='on'; b=S(t,'Rick').read_bytes(); srm=t.n64_save(U/ST); srm.write_bytes(bytes(0x48800))
+    (U/'system/configs/mupen64').mkdir(parents=True,exist_ok=True); (U/'system/configs/mupen64/InputAutoCfg.ini').write_text('pads')
+    code,a,seen=start(t); A=seen['args']; g=lambda k:A[A.index(k)+1]
+    assert a[-4:]==['-emulator','mupen64plus','-core','gliden64'] and list(k for k in seen if k in '1234')==['1'] and code==7
+    assert g('--rsp')==str(t.ENGINE_RSP) and g('--corelib')==str(t.ENGINE) and g('--gfx')==str(t.ENGINE_VIDEO) and g('--configdir')==g('--datadir')==str(t.RUN)
+    assert (t.RUN/'InputAutoCfg.ini').read_text()=='pads' and (t.RUN/'mupen64plus.ini').read_bytes()==t.ENGINE_GAMES.read_bytes() and 'DisplayListToGraphicsPlugin = True' in seen['cfg']
+    assert re.findall(r'plugin = (\d)',seen['cfg'])[0]=='4' and S(t,'Rick').read_bytes()==b'\1'+b[1:] and srm.read_bytes()[0x28800:0x28804]==b'NEW!' and not t.REAL_BIN.exists() and not link(t)['wrong_core']
+    assert t.status(str(U/ST),link(t))==(True,'One save, shared by both games.' if t.want=='symlink' else t.status(str(U/ST),link(t))[1])
+def test_four_on_the_engine(e):
+    t=e; setup(t,4); _,a,seen=start(t); assert all(k in seen for k in '1234') and 'gliden64' in a and '--rsp' in seen['args']
+def test_tower_off(e):
+    t=e; U=t.U; setup(t,1); t.menu_on(True); f=t.esmenu.FEATURES.read_text(); assert 'GB TOWER' in f and 'value="tpak_tower"' in f
+    t.conf_edit({t.tower_key(U/ST):'off'}); assert t.tower(U/ST)=='off'; _,a,seen=start(t); assert 'libretro' in a and seen is None
+    c=t.U/'roms/gb/Pokemon Blue (Zoe).gb'; c.write_bytes(gb('POKEMON BLUE',0x13,3)); t.set_player(U/ST,2,c,'gb'); _,a,seen=start(t); assert 'glide64mk2' in a and '--rsp' not in seen['args'] and '2' in seen
+    t.eject(str(U/ST)); assert b'tpak' not in t.CONF.read_bytes()
+def test_engine_only_where_it_can(e,monkeypatch):
+    t=e; U=t.U; setup(t,1); assert t.has_tower(U/ST) and t.has_tower(U/'roms/n64/Pokemon Stadium 2 (USA).n64') and not t.has_tower(U/'roms/n64/Mario Golf (USA).v64')
+    _,a,seen=start(t,TPAK_ENGINE_LOADS='no'); assert 'libretro' in a and seen is None                                  # too old a Batocera: as before
+    t.n64_save(U/ST).write_bytes(b'#RZIPv'); _,a,seen=start(t); assert seen is None and 'RetroArch, without GB Tower' in link(t)['players_note']
+    monkeypatch.delenv('TPAK_ENGINE_LOADS'); t.engine_loads.cache_clear(); (t.HOME/'engine-core.so').write_bytes(b'broken'); assert not t.engine_loads(); t.engine_loads.cache_clear()
+def test_engine_with_state_from_retroarch(e):
+    t=e; setup(t,1); _,a,seen=start(t,extra=' -state_file /x/y.state1'); assert 'libretro' in a and '-state_file' in a and seen is None

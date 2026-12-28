@@ -18,6 +18,8 @@ USER = Path(os.environ.get("TPAK_USERDATA", "/userdata")) / "system/configs/emul
 SYSTEMS, FEATURES = USER / "es_systems_tpak2game.cfg", USER / "es_features_tpak2game.cfg"
 BASE = "mupen64plus-next"
 OPTION = "tpak_cartridge"
+TOWER = "tpak_tower"            # which emulator plays Pokemon Stadium
+OFF = "off"
 NOTHING = "none"                # the choice that takes player 2, 3 or 4's cartridge out
 
 
@@ -85,9 +87,9 @@ def _base_features():
     return ET.Element("core")
 
 
-def build(games, several=(), app=None):
+def build(games, several=(), app=None, towers=()):
     """The two files' contents for {n64 path: [(name, gb path)]}. The games in several take a cartridge
-    for each player; app is the script that starts those (see launch in tpak.py)."""
+    for each player, and those in towers have a GB Tower; app is the script that starts both (see launch in tpak.py)."""
     n64 = _n64()
     command = re.sub(r"\s-(emulator|core)\s+\S+", "", " ".join(n64.findtext("command").split()))
     command += f" -emulator libretro -core {BASE}"
@@ -101,7 +103,7 @@ def build(games, several=(), app=None):
     options = ET.Element("cores")
     for path, carts in sorted(games.items()):
         name = core_name(path)
-        ET.SubElement(cores, "core", command=through_app if path in several else command).text = name
+        ET.SubElement(cores, "core", command=through_app if path in several or path in towers else command).text = name
         core = copy.deepcopy(base)
         core.set("name", name)
         parent = core.find("features")
@@ -121,6 +123,11 @@ def build(games, several=(), app=None):
             for label, gb in carts:
                 ET.SubElement(other, "choice", name=label, value=cart_id(gb))
             parent.insert(player - 1, other)
+        if path in towers:
+            tower = ET.Element("feature", name="GB TOWER", value=TOWER, order="-95", group="TRANSFER PAK",
+                               description="Turn off if Stadium is slow. One player then uses RetroArch, where GB Tower doesn't work.")
+            ET.SubElement(tower, "choice", name="OFF", value=OFF)
+            parent.insert(4 if path in several else 1, tower)
         options.append(core)
     systems = ET.Element("systemList")
     system = ET.SubElement(systems, "system")

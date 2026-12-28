@@ -16,6 +16,7 @@ Players 2 to 4
 import configparser
 import contextlib
 import fcntl
+import functools
 import glob
 import hashlib
 import io
@@ -47,6 +48,7 @@ from realpak import PakError
 
 USERDATA = Path(os.environ.get("TPAK_USERDATA", "/userdata"))
 LIBRETRO = Path(os.environ.get("TPAK_LIBRETRO", "/usr/lib/libretro"))
+HERE = Path(__file__).resolve().parent
 HOME = USERDATA / "system" / "add-ons" / "tpak2game"
 OLD_HOME = USERDATA / "system" / "transfer-pak"          # where versions before the move lived
 ROMS, SAVES = USERDATA / "roms", USERDATA / "saves"
@@ -895,10 +897,11 @@ def write_menu(state):
     """Keep EmulationStation's add-on files in step. True when they changed."""
     games = {n64: loaded_carts(link) for n64, link in state["links"].items() if Path(n64).exists()}
     several = {n64 for n64 in games if several_players(n64)}
+    towers = {n64 for n64 in games if has_tower(n64)}
     changed = False
     try:
         if games and esmenu.available():
-            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games, several, Path(__file__))):
+            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games, several, Path(__file__), towers)):
                 if not path.exists() or path.read_bytes() != data:
                     write_atomic(path, data)
                     changed = True
@@ -967,7 +970,7 @@ def eject(n64):
         finish_several(n64, link)
         remove_sides(n64, link)
         keys = conf_keys(n64)
-        conf_edit({**{keys[opt]: link["previous"].get(opt) for opt in SETTINGS}, **{cart_key(n64, p): None for p in (1, *OTHERS)}})
+        conf_edit({**{keys[opt]: link["previous"].get(opt) for opt in SETTINGS}, **{cart_key(n64, p): None for p in (1, *OTHERS)}, tower_key(n64): None})
         del state["links"][str(n64)]
         write_menu(state)
         save_state(state)
@@ -1065,12 +1068,18 @@ def guard_save(n64, link):
 #   start_several()  is that helper: it starts the emulator with a copy of the settings Batocera just
 #                    wrote, plus the cartridges
 #   finish_several() brings the N64 game's own save back and checks the Game Boy saves
-# One-player games never come here.
+# Pokemon Stadium 1 and 2 always go this way on a PC, with one player too: the newer Mupen64Plus that comes
+# with the app (engine-*, see the folder engine in the repository) is the one that runs their GB Tower.
+# Other one-player games stay in RetroArch.
 OTHERS = (2, 3, 4)
 SEVERAL_RULES = {"gen1", "stadium0", "gen12", "golf", "tennis"}      # games that read every player's pak
 BIN = Path(os.environ.get("TPAK_BIN", "/usr/bin")) / "mupen64plus"
 REAL_BIN = BIN.with_name("mupen64plus.batocera")
 VIDEO = Path(os.environ.get("TPAK_PLUGINS", "/usr/lib/mupen64plus")) / "mupen64plus-video-glide64mk2.so"
+TOWER_RULES = {"gen1", "gen12"}                                       # the N64 games with a GB Tower
+ENGINE, ENGINE_RSP, ENGINE_GAMES = (HERE / f"engine-{n}" for n in ("core.so", "rsp.so", "games.ini"))
+ENGINE_VIDEO = VIDEO.with_name("mupen64plus-video-gliden64.so")
+SHARE = Path("/usr/share/mupen64plus")
 N64_SAVES = HOME / "n64-saves"
 RUN = Path(os.environ.get("TPAK_RUN", "/tmp/tpak2game"))
 # RetroArch keeps all of an N64 game's saves in one file; the standalone emulator keeps one of each
@@ -1081,6 +1090,39 @@ SRM_SIZE = 0x48800
 def several_players(n64):
     """Whether this game can have a cartridge for each player on this machine."""
     return (BIN.exists() or REAL_BIN.exists()) and VIDEO.exists() and n64_game(n64)["rule"] in SEVERAL_RULES and esmenu.available()
+
+
+@functools.lru_cache(None)
+def engine_loads():
+    """Whether this Batocera can use the emulator files that come with the app. Asked in another process, which can't hurt this one."""
+    if os.environ.get("TPAK_ENGINE_LOADS"):
+        return os.environ["TPAK_ENGINE_LOADS"] == "yes"
+    if os.uname().machine != "x86_64" or not all(f.is_file() for f in (ENGINE, ENGINE_RSP, ENGINE_GAMES)):
+        return False
+    test = "import ctypes, sys; [ctypes.CDLL(f, mode=2) for f in sys.argv[1:]]"
+    ran = subprocess.run([sys.executable, "-c", test, str(ENGINE), str(ENGINE_RSP)], capture_output=True, text=True, check=False)
+    if ran.returncode:
+        log("engine: " + ran.stderr.strip().rsplit("\n", 1)[-1])
+    return ran.returncode == 0
+
+
+def has_tower(n64):
+    """Whether GB Tower can run in this N64 game on this machine."""
+    return (BIN.exists() or REAL_BIN.exists()) and ENGINE_VIDEO.exists() and n64_game(n64)["rule"] in TOWER_RULES \
+        and esmenu.available() and engine_loads()
+
+
+def tower_key(n64):
+    return conf_keys(n64)["core"].removesuffix("core") + esmenu.TOWER
+
+
+def tower(n64):
+    """"on", "off" (someone chose RetroArch), "restart" (after the game menu restarts) or "no"."""
+    if not has_tower(n64):
+        return "no"
+    if conf_get(tower_key(n64)) == esmenu.OFF:
+        return "off"
+    return "on" if conf_get(conf_keys(n64)["core"]) == esmenu.core_name(n64) else "restart"
 
 
 def carts_in(link):
@@ -1208,7 +1250,7 @@ def hand_over_save(n64):
         return None
     data = srm.read_bytes()
     if len(data) != SRM_SIZE:
-        raise PakError("This N64 game's own save is in a form that the four-player emulator can't read.")
+        raise PakError("This N64 game's own save is in a form that this emulator can't read.")
     backup(srm, f"n64/{srm.stem}")
     for ext, start, size in PARTS:
         write_atomic(folder / (Path(n64).name + ext), data[start:start + size])
@@ -1228,15 +1270,15 @@ def take_back_save(n64, handed_over):
         return
     if digest(srm) != handed_over:                              # played on RetroArch since: that one is newer
         for part in folder.iterdir():
-            backup(part, f"n64/{srm.stem}", "(from the four-player emulator, but the other save is newer)")
+            backup(part, f"n64/{srm.stem}", "(from Mupen64Plus, but the other save is newer)")
         return
     backup(srm, f"n64/{srm.stem}")
     write_atomic(srm, bytes(data))
-    park_auto_state("n64", n64, "played with several cartridges")
+    park_auto_state("n64", n64, "played outside RetroArch")
 
 
 def finish_several(n64, link):
-    """After a game with several players. Does nothing the second time."""
+    """After a game that ran in the standalone emulator. Does nothing the second time."""
     playing = link.pop("playing", None)
     if not playing:
         return
@@ -1258,13 +1300,14 @@ def finish_several(n64, link):
                 write_atomic(save, now)
             if now != old:
                 park_auto_state(cart["system"], cart["gb"], "save changed on N64")
+                park_auto_state("n64", n64, "Game Boy save changed")
             guard_save(n64, cart)
         except OSError as e:
             log(f"player {player} after {n64}: {e!r}")
 
 
 HELPER = f"""#!/bin/bash
-# Put here by TPak2Game while an N64 game with several Game Boy cartridges runs. The emulator itself is {REAL_BIN.name}.
+# Put here by TPak2Game while an N64 game with Game Boy cartridges runs. The emulator itself is {REAL_BIN.name}.
 [ -f "{HOME}/tpak.py" ] && exec python3 "{HOME}/tpak.py" several "$@"
 exec "{REAL_BIN}" "$@"
 """
@@ -1297,8 +1340,8 @@ def with_emulator(command, emulator, core):
 
 
 def launch(command):
-    """Start an N64 game for EmulationStation: with one cartridge as always, or with several."""
-    n64, several = None, False
+    """Start an N64 game for EmulationStation: in RetroArch, or in the standalone emulator."""
+    n64, several, engine = None, False, False
     try:
         rom = os.path.abspath(command[command.index("-rom") + 1])
         state_file = command[command.index("-state_file") + 1] if "-state_file" in command else ""
@@ -1311,18 +1354,20 @@ def launch(command):
                 if not link["players"]:
                     link.pop("out", None)
                 link.pop("players_note", None)
-                # A save state that someone picks is from the one-player emulator, so it opens there
-                if link["players"] and several_players(n64) and (not state_file or ".state.auto" in state_file):
+                engine = tower(n64) in ("on", "restart") and not link.get("live")     # a real cartridge is only tried in RetroArch
+                # A save state that someone picks is from RetroArch, so it opens there
+                if (engine or link["players"] and several_players(n64)) and (not state_file or ".state.auto" in state_file):
                     link = swap_chosen(state, n64, link)
                     ready = get_ready(link)
-                    if len(ready) > 1 or (ready and 1 not in ready):
+                    if engine or len(ready) > 1 or (ready and 1 not in ready):
                         try:
-                            link["playing"] = {"n64": hand_over_save(n64), "players": list(ready)}
+                            link["playing"] = {"n64": hand_over_save(n64), "players": list(ready), "engine": engine}
                             helper_on()
                             several = True
                         except (PakError, OSError) as e:
                             link.pop("playing", None)
-                            link["players_note"] = f"Only player 1's cartridge was used. {e if isinstance(e, PakError) else 'The drive refused something.'}"
+                            what = "Only player 1's cartridge was used." if len(ready) > 1 else "This opened in RetroArch, without GB Tower."
+                            link["players_note"] = f"{what} {e if isinstance(e, PakError) else 'The drive refused something.'}"
                             log(f"several players: {e!r}")
                 write_menu(state)
                 save_state(state)
@@ -1334,7 +1379,7 @@ def launch(command):
         os.execvp(command[0], command)
     code = 1
     try:
-        code = subprocess.run(with_emulator(command, "mupen64plus", "glide64mk2"), check=False).returncode
+        code = subprocess.run(with_emulator(command, "mupen64plus", "gliden64" if engine else "glide64mk2"), check=False).returncode
     finally:
         with locked():                                          # the hook has done this already, unless this drive can't run hooks
             state = load_state()
@@ -1351,13 +1396,14 @@ def start_several(args):
     try:
         n64, link = next(links_for(load_state(), "n64", args[-1]), (None, None))
         if link and link.get("playing"):
-            args = with_cartridges(args, n64, {p: c for p, c in carts_in(link).items() if p in link["playing"]["players"]})
+            args = with_cartridges(args, n64, {p: c for p, c in carts_in(link).items() if p in link["playing"]["players"]},
+                                   link["playing"].get("engine"))
     except Exception as e:
         log(f"several players: {e!r}")
     os.execv(REAL_BIN, [str(BIN), *args])
 
 
-def with_cartridges(args, n64, carts):
+def with_cartridges(args, n64, carts, engine=False):
     """Batocera's settings for this game, copied and with the cartridges added. Its own file stays as it is."""
     at = args.index("--configdir") + 1
     cfg = configparser.ConfigParser(interpolation=None, strict=False)
@@ -1383,9 +1429,24 @@ def with_cartridges(args, n64, carts):
             pad["plugin"] = "2"
     shutil.rmtree(RUN, ignore_errors=True)
     RUN.mkdir(parents=True)
+    args = [*args[:at], str(RUN), *args[at + 1:]]
+    if engine:
+        data = args.index("--datadir") + 1
+        for folder in (SHARE, Path(args[data])):                # the graphics' and controllers' own files
+            for f in folder.glob("*") if folder.is_dir() else ():
+                if f.is_file() and f.name != "mupen64plus.cfg":
+                    shutil.copy(f, RUN / f.name)
+        shutil.copy(ENGINE_GAMES, RUN / "mupen64plus.ini")
+        args[data] = str(RUN)
+        args[args.index("--corelib") + 1] = str(ENGINE)
+        args[args.index("--gfx") + 1] = str(ENGINE_VIDEO)
+        args = ["--rsp", str(ENGINE_RSP), *args]
+        cfg["Core"]["SharedDataPath"] = text(f"{RUN}/")
+        cfg["rsp-cxd4"] = {"Version": "1", "DisplayListToGraphicsPlugin": "True", "AudioListToAudioPlugin": "False",
+                           "WaitForCPUHost": "False", "SupportCPUSemaphoreLock": "False"}
     with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
         cfg.write(f)
-    return [*args[:at], str(RUN), *args[at + 1:]]
+    return args
 
 
 # ---------------------------------------------------------------- game start / stop
@@ -1789,7 +1850,6 @@ def move_pokemon(a, place, index, b, there, evolve=False):
 
 # ---------------------------------------------------------------- updates
 RELEASES = os.environ.get("TPAK_RELEASES", "https://github.com/rmach89/TPak2Game/releases/latest/download") + "/"
-HERE = Path(__file__).resolve().parent
 
 
 def version():

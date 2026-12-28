@@ -65,12 +65,23 @@ Pokemon Blue (Zach).gb
 
 Each copy is a game of its own in the Game Boy list, with its own save.
 
-With two or more cartridges, the N64 game opens in Batocera's standalone Mupen64Plus instead of RetroArch, because RetroArch's
-version has room for only one. It may look a little different and it's slower, so it needs a fairly quick computer. The N64
-game's own save goes along both ways, and save states don't. With one cartridge nothing changes.
+Mario Golf and Mario Tennis with two or more cartridges open in Batocera's standalone Mupen64Plus instead of RetroArch,
+because RetroArch's version has room for only one. With one cartridge nothing changes for them.
 
-> **New in 1.1.** In a test on one real machine, Pokémon Stadium showed four trainers from four cartridges. Playing full matches
-> hasn't been tried yet, nor have Pokémon Stadium 2, Mario Golf and Mario Tennis with several players.
+> **Tested so far:** on one real machine, Pokémon Stadium showed four trainers from four cartridges. Nobody has reported a full
+> match with several people yet, or tried Pokémon Stadium 2, Mario Golf and Mario Tennis with several players.
+
+### GB Tower
+
+**GB Tower works in Pokémon Stadium**: play your Game Boy game inside Stadium, with the same save. On a PC (x86_64), both Pokémon
+Stadiums open in a newer Mupen64Plus that comes with this app, because the ones in Batocera can't run GB Tower yet. One player,
+four players and GB Tower all use it. Batocera's own emulators aren't changed, and other N64 games don't use it.
+
+- Stadium's own save goes along by itself, both ways. Save states from RetroArch don't, but they still open there.
+- **If Stadium is slow**, set **GB Tower** to **Off** in its Advanced Game Options. One player then uses RetroArch, as before.
+- On other devices, such as a Raspberry Pi, everything stays as it was and GB Tower doesn't work.
+
+> **New in 1.3.** Tested on one real machine with Pokémon Stadium (USA) and Pokémon Yellow. Pokémon Stadium 2 hasn't been tried.
 
 ### Controls
 
@@ -173,12 +184,11 @@ Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same sa
   games you link, because Batocera's default N64 emulator setup has no Transfer Pak.
 - N64 ROMs must be unmodified: the emulator turns the pak on only for versions it knows.
 - Use the games' own saves. Loading an old save state can overwrite newer progress.
-- Real cartridges work in player 1's pak only.
+- Real cartridges work in player 1's pak only, and without GB Tower.
 - If Stadium says a cartridge "wasn't saved at a Pokémon Center", save inside one with the game's own menu, not a save state.
   You can battle without that.
-- **GB Tower in Pokémon Stadium doesn't work yet.** It says "The Transfer Pak is not set properly", even though the rest of
-  Stadium reads the cartridge fine. That's a limit of the N64 emulator: Mupen64Plus has fixes for it, but they aren't in the
-  version that Batocera uses here. Play from the Game Boy menu instead. It's the same save.
+- **GB Tower works on PCs only** (see above). Elsewhere it says "The Transfer Pak is not set properly", even though the rest of
+  Stadium reads the cartridge fine. Play from the Game Boy menu there. It uses the same save.
 - GameCube isn't supported: Batocera's Dolphin is built without its Game Boy Advance link.
 
 ## How the menu option works
@@ -243,6 +253,9 @@ either of them yet.
 
 GPL-2.0-or-later, see [LICENSE](LICENSE). Written with Claude.
 
+- Pokémon Stadium runs in [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core) (GPL-2.0-or-later) with the
+  [cxd4 plugin](https://github.com/mupen64plus/mupen64plus-rsp-cxd4) (CC0). The fixes that made GB Tower work are by LiveManQuestion
+  and the Mupen64Plus team. `engine/build.sh` builds the files in `app/engine-*` from their source.
 - The list of N64 versions comes from the `mupen64plus.ini` in
   [Mupen64Plus-Next](https://github.com/libretro/mupen64plus-libretro-nx).
 - Lettering: Titan One by Rodrigo Fuenzalida, under the SIL Open Font License

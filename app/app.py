@@ -1408,7 +1408,12 @@ class App:
                 ty = self.para(f"Player {player}: {tpak.label(cart['gb'])}", tx, ty, tw, 14, INK, bold=True)
             tower = g["rule"] in ("gen1", "gen12")             # both Stadiums have it, except Japan's very first one
             if tower and ty < y + h - 92:
-                ty = self.para("Don't use GB Tower: this emulator can't run it yet. Play from the Game Boy menu.", tx, ty, tw, 13, ORANGE)
+                how = tpak.tower(g["path"])
+                ty = self.para({"on": "GB Tower works too: choose it inside Stadium.",
+                                "restart": "GB Tower works once you've restarted the game menu.",
+                                "off": "GB Tower is turned off in Advanced Game Options.",
+                                "no": "Don't use GB Tower: this device can't run it. Play from the Game Boy menu."}[how], tx, ty, tw, 13,
+                               INK if how == "on" else ORANGE)
             n = len(tpak.loaded_carts(link))
             if n > 1 and ty < y + h - 92:
                 ty = self.para(f"{n} cartridges loaded. " + ("To swap them in Advanced Game Options, restart the game menu first."

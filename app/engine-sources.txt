@@ -1,0 +1,6 @@
+engine-core.so and engine-games.ini: Mupen64Plus core, GPL-2.0-or-later
+  https://github.com/mupen64plus/mupen64plus-core at eb403312affbf1e17ad3338367e9a998b2dc90a0
+  with four of Batocera's patches (https://github.com/batocera-linux/batocera.linux)
+engine-rsp.so: cxd4 RSP plugin, CC0
+  https://github.com/mupen64plus/mupen64plus-rsp-cxd4 at 2a4a30094fdb9f593157cfec978c6560212752fd
+The patches and the build script are in https://github.com/rmach89/TPak2Game, folder engine.
