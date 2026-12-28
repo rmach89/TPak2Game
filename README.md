@@ -149,7 +149,14 @@ Older raphnet models and other brands can't reach the pak.
 - **Play live** reads the cartridge when that N64 game starts and writes your progress back when you quit. It isn't written
   while you play, so leave everything plugged in until you're back in the menu. Without the cartridge, the game uses the
   save on the computer, and the cartridge catches up next time.
-- **Copy game to computer** is offered when you don't have the game yet, because the emulator needs it.
+- **Copy game to computer** makes a `.gb` or `.gbc` file from your own cartridge, because the emulator needs the game itself.
+  It's only offered when you don't have the game yet. The file goes in your Game Boy folder with "(cartridge)" in its name.
+
+**The game and its save are separate files, and are copied separately.** Copying the game doesn't bring your save along. Copy the
+game first, then use **Copy save to computer**, which attaches the save to it. A save copied before the game is only stored, so
+copy it once more afterwards.
+
+**Only copy games you own, for your own use, and don't share the files.** The rules differ between countries.
 
 The controller doesn't respond while a cartridge is being read or written. The clock in games like Pokémon Gold isn't
 copied. Cartridges with ordinary Game Boy chips (MBC1, MBC2, MBC3, MBC5) and the Game Boy Camera are covered, but the
