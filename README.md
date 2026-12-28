@@ -189,7 +189,6 @@ Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same sa
   You can battle without that.
 - **GB Tower works on PCs only** (see above). Elsewhere it says "The Transfer Pak is not set properly", even though the rest of
   Stadium reads the cartridge fine. Play from the Game Boy menu there. It uses the same save.
-- GameCube isn't supported: Batocera's Dolphin is built without its Game Boy Advance link.
 
 ## How the menu option works
 
