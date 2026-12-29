@@ -103,3 +103,30 @@ def test_pictures_in_the_game_list(t,menu,monkeypatch):
     with pytest.raises(t.PakError,match='answer'): t.pictures_to_menu([red])
 def test_which_pictures_are_missing(t,monkeypatch):
     a=screen(t,monkeypatch,(640,480)); a.dialog=None; monkeypatch.setattr(t,'missing_pictures',lambda *x:[(str(t.U/RED),'USA'),(str(t.U/CRY),'USA')]); monkeypatch.setattr(t,'fetch_picture',lambda p,r:p==str(t.U/CRY)); a.get_pictures(); wait(a); a.draw(); assert [i[0] for i in a.pages[-1]['items']]==[t.nice(RED)] and 'Got 1' in a.pages[-1]['note']
+def add_on(t,name): import xml.etree.ElementTree as E; return E.parse(getattr(t.esmenu,name)).getroot()
+def accessories(t): return {s.get('name'):[(c.get('name'),c.get('value')) for c in s.iter('choice')] for s in add_on(t,'FEATURES').iter('system')}
+def test_option_in_the_menu(real,monkeypatch):
+    t=real.t; rom(real,'printer','Zelda Printer.gb'); rom(real,'four','F-1 Race (World).gb'); t.offer_gadgets(); got=accessories(t); assert ('GAME BOY PRINTER','printer') in got['gb'] and ('4-PLAYER ADAPTER','four') in got['gb'] and not any(k=='tilt' for _,k in got['gb'])
+    systems={s.findtext('name'):s for s in add_on(t,'SYSTEMS').iter('system')}; c=systems['gb'].findtext('command'); assert 'n64' not in systems and c.startswith("$(grep -q 'tpak_accessory' '") and '%ROM%' in c; assert systems['gb'].find('emulators') is None and t.load_state()['reload']
+    before=t.esmenu.SYSTEMS.read_bytes(); t.insert(t.U/ST,t.U/RED,'gb'); assert 'n64' in [s.findtext('name') for s in add_on(t,'SYSTEMS').iter('system')] and accessories(t)==got; t.eject(str(t.U/ST)); assert t.esmenu.SYSTEMS.read_bytes()==before
+    for p in ('Zelda Printer.gb','F-1 Race (World).gb'): (t.ROMS/'gb'/p).unlink()
+    monkeypatch.setattr(real,'fits',lambda k,x:False); t.offer_gadgets(); assert not t.esmenu.SYSTEMS.exists()
+def test_the_start_command(real):
+    import subprocess; t=real.t; r,_=rom(real,'printer','Zelda Printer.gb'); t.offer_gadgets(); c=next(s.findtext('command') for s in add_on(t,'SYSTEMS').iter('system') if s.findtext('name')=='gb'); prefix=c[:c.index(') ')+1]; run=lambda: subprocess.run(['bash','-c',f'echo {prefix}'],capture_output=True,text=True).stdout.strip()
+    assert run()==''; t.conf_edit({'gb["Zelda Printer.gb"].tpak_accessory':'printer'}); assert run().endswith('tpak.py launch')==Path(t.__file__).exists()
+def test_which_accessory(real):
+    t=real.t; r,_=rom(real,'printer','Zelda = Printer #1.gb'); f1,_=rom(real,'four','F-1 Race (World).gb'); go_=lambda p,s='gb':t.gadget_for(['emulatorlauncher','-system',s,'-rom',p,'-systemname','x']); assert go_(r) is None
+    t.conf_edit({'gb["Zelda  Printer 1.gb"].tpak_accessory':'printer'}); assert go_(r)==('printer','gb',r) and go_(f1) is None and go_(r,'n64') is None; t.conf_edit({'gb["Zelda  Printer 1.gb"].tpak_accessory':'nonsense'}); assert go_(r) is None
+    t.conf_edit({'gb["Zelda  Printer 1.gb"].tpak_accessory':'auto','gb.tpak_accessory':'four'}); assert go_(r) is None and go_(f1)==('four','gb',f1); t.eject_all(); assert go_(f1) is None and b'tpak_accessory' not in t.CONF.read_bytes()
+def test_from_the_menu(real,tmp_path):
+    import signal,subprocess; t=real.t; r,_=rom(real,'printer','Zelda Printer.gb'); t.conf_edit({'gb["Zelda Printer.gb"].tpak_accessory':'printer'}); usual=tmp_path/'usual'; e=tmp_path/'emulatorlauncher'; e.write_text(f'#!/bin/sh\ntouch {usual}\n'); e.chmod(0o755)
+    env={**os.environ,'SDL_VIDEODRIVER':'dummy','SDL_AUDIODRIVER':'dummy','TPAK_RUN':str(tmp_path/'run'),'TPAK_WINDOW':'640x480'}; start=lambda **k: subprocess.Popen([sys.executable,t.__file__,'launch',str(e),'-system','gb','-rom',r],env={**env,**k},start_new_session=True)
+    p=start(); end=time.time()+25
+    while time.time()<end and not list(t.PHOTOS.glob('Zelda Printer print*')): time.sleep(.1)
+    assert list(t.PHOTOS.glob('Zelda Printer print*')) and p.poll() is None; os.kill(int(subprocess.run(['pgrep','-f',f'app.py --play printer gb {r}'],capture_output=True,text=True).stdout.split()[0]),signal.SIGTERM); assert p.wait(25)==0 and not usual.exists() and (t.SAVES/'gb/Zelda Printer.srm').read_bytes()[0]==0x42
+    p=start(SDL_VIDEODRIVER='broken'); assert p.wait(25)==0 and usual.exists()                 # no window: the game opens as usual
+    usual.unlink(); t.conf_edit({'gb["Zelda Printer.gb"].tpak_accessory':None}); assert start().wait(25)==0 and usual.exists()
+@pytest.mark.parametrize('size',[(1280,720),(640,480)])
+def test_only_that_game(real,size,monkeypatch):
+    t=real.t; a=rom(real,'light','Pokemon - Gold Version (X).gbc','gbc')[0]; b=rom(real,'light','Pokemon - Silver Version (X).gbc','gbc')[0]; screen(t,monkeypatch,size); import pygame; app=sys.modules['app']; w=app.App(pygame.display.set_mode(size),('mystery','gbc',a)); wait(w); w.draw(); assert w.pages[-1]['title']=="Player 2's Game"; names=[i[0] for i in w.pages[-1]['items']]; assert 'Pokemon - Silver Version (X)' in names or 'Pokemon - Silver Version' in names
+    w.act('back'); assert not w.pages and not w.game_on; w.draw(); w.play_one(); w.pages[-1]['sel']=next(i for i,n in enumerate(names) if 'Silver' in n and 'X' in n or n=='Pokemon - Silver Version'); w.act('ok'); wait(w); assert w.game_on; w.end_game(); wait(w); w.draw(); assert not w.pages and not w.game_on

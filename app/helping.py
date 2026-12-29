@@ -27,6 +27,11 @@ TOPICS = (
         "Choose Print in the game, such as in the Pokédex of Pokémon Yellow.",
         "The printout is saved in your Screenshots.",
         "Tip: Select + Start (Esc) opens the menu to quit.")),
+    ("Start a game with its accessory", "From the normal game list", (
+        "In the game list, open the Game Boy game's Advanced Game Options.",
+        "Set Accessory to the one you want, such as Game Boy Printer.",
+        "Start the game as usual. It asks if it needs anything else.",
+        "Tip: set Accessory back to Auto to play the normal way.")),
     ("Take Game Boy Camera photos", "With a webcam or a picture", (
         "Plug in a webcam, or put a picture in the screenshots folder.",
         "Go to Tools, Accessories, Game Boy accessories, Game Boy Camera.",

@@ -235,6 +235,14 @@ start the pair from **Game Boy (2 Players)** in the main menu.
 Choose **Accessories** in Tools, then **Game Boy accessories**. Pick an accessory and a game, and it opens right there. It uses the game's normal
 save, which is backed up first, and what you do is there when you play it from the usual menu.
 
+**Or start it from the game list.** Open a Game Boy or Game Boy Color game's Advanced Game Options and set **Accessory** to the Printer, for example. From then
+on that game starts with it. Set it back to Auto to play as usual. **New in 1.8.1** *(not tested yet)*.
+
+- The list has the accessories that at least one of your games is known to use, so not every one suits every game.
+- If something else is needed, such as player 2's game or a barcode, you're asked when the game starts.
+- Set for a whole system instead of one game, it only goes to games that are known to use it.
+- The option appears once you've opened the app and closed it again. If it doesn't, restart the menu once.
+
 ![A Game Boy game with its printout coming up at the side](images/printer.png)
 
 *The Printer: each printout goes to your Screenshots. This is a test cartridge made for the app.*
@@ -480,7 +488,8 @@ Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same sa
 EmulationStation ties options to an emulator core, not to a game. So each N64 game with a cartridge gets its own entry in
 the emulator list, such as `libretro: tpak pokemon stadium usa`. It starts the same Mupen64Plus-Next with the same options,
 plus the cartridge choice. The entries are in two add-on files in `/userdata/system/configs/emulationstation`,
-`es_systems_tpak2game.cfg` and `es_features_tpak2game.cfg`, and go away when you eject. If you have an add-on file of your own that
+`es_systems_tpak2game.cfg` and `es_features_tpak2game.cfg`, and go away when you eject. The same files add **Accessory** to your Game Boy games. Without an
+accessory, Batocera starts those exactly as before. If you have an add-on file of your own that
 replaces the N64 emulator list, the option is left out and you can still swap in the app.
 
 ## Help test it

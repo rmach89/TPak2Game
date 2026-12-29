@@ -34,6 +34,7 @@ UNTESTED = (
     ("Game Boy Camera with a webcam", "Taking photos, or using a picture"),
     ("Infrared for two players", "Mystery Gift and other games"),
     ("4-player adapter", "F-1 Race, Wave Race and others"),
+    ("Accessory in the game menu", "Starting a Game Boy game with one from its options"),
     ("Another Game Boy accessory", "Barcodes, tilt, Pokémon Pikachu 2 and the rest"),
     ("Link cable", "Trading or battling between two games"),
     ("Pokémon Stadium 2", "GB Tower, or several players"),

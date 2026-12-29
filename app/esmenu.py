@@ -22,6 +22,7 @@ EMULATOR, BASE = ("retroarch", "mupen64plus_next") if hippos.ON else ("libretro"
 OPTION = "tpak_cartridge"
 TOWER = "tpak_tower"            # which emulator plays Pokemon Stadium
 OFF, ON = "off", "on"
+ACCESSORY = "tpak_accessory"     # what a Game Boy game has plugged in: see gbplay.py
 NOTHING = "none"                # the choice that takes player 2, 3 or 4's cartridge out
 
 
@@ -103,8 +104,9 @@ def _base_features():
     return ET.Element("core")
 
 
-def build(games, several=(), app=None, towers=()):
-    """The two files' contents for {n64 path: [(name, gb path)]}. The games in several take a cartridge
+def build(games, several=(), app=None, towers=(), gadgets=None, conf=""):
+    """The two files' contents for {n64 path: [(name, gb path)]}. gadgets is {"gb" or "gbc": [(name, key)]}, the accessories that the
+    menu offers for Game Boy games; conf is the file it keeps the choice in. The games in several take a cartridge
     for each player, and those in towers have a GB Tower; app is the script that starts both (see launch in tpak.py)."""
     n64 = _n64()
     command = re.sub(r"\s-(emulator|core)\s+\S+", "", " ".join(n64.findtext("command").split()))
@@ -150,16 +152,30 @@ def build(games, several=(), app=None, towers=()):
     systems = ET.Element("systemList")
     system = ET.SubElement(systems, "system")
     ET.SubElement(system, "name").text = "n64"
+    gadgets = {k: v for k, v in (gadgets or {}).items() if v}
     if hippos.ON:                                               # every game goes through the app: see hippos.py
         ET.SubElement(system, "command").text = first + " ".join(n64.findtext("command").split())
-        for other in _parse("es_systems.cfg").iter("system"):
-            if (other.findtext("name") or "").strip() in ("gb", "gbc", "gb2players") and other.findtext("command"):
-                node = ET.SubElement(systems, "system")
-                ET.SubElement(node, "name").text = other.findtext("name").strip()
-                ET.SubElement(node, "command").text = first + " ".join(other.findtext("command").split())
-    system.append(emulators)
+    if games or hippos.ON:
+        system.append(emulators)
+    else:
+        systems.remove(system)
     features = ET.Element("features")
-    ET.SubElement(features, "emulator", name=EMULATOR).append(options)
+    if games:
+        ET.SubElement(features, "emulator", name=EMULATOR).append(options)
+    # Without an accessory, Batocera starts Game Boy games itself, as always
+    some = first if hippos.ON else f"$(grep -q '{ACCESSORY}' '{conf}' 2>/dev/null && ls '{app}' >/dev/null 2>&1 && echo python3 '{app}' launch) "
+    for other in _parse("es_systems.cfg").iter("system"):
+        name = (other.findtext("name") or "").strip()
+        if other.findtext("command") and (name in gadgets or hippos.ON and name in ("gb", "gbc", "gb2players")):
+            node = ET.SubElement(systems, "system")
+            ET.SubElement(node, "name").text = name
+            ET.SubElement(node, "command").text = some + " ".join(other.findtext("command").split())
+        for emulator in other.iter("emulator") if name in gadgets else ():
+            holder = ET.SubElement(ET.SubElement(features, "emulator", name=emulator.get("name", "")), "systems")
+            option = ET.SubElement(ET.SubElement(holder, "system", name=name), "feature", name="ACCESSORY", value=ACCESSORY, order="-100",
+                                   group="GAME BOY ACCESSORIES", description="What's plugged into the Game Boy. Auto is nothing, as usual.")
+            for label, key in gadgets[name]:
+                ET.SubElement(option, "choice", name=label, value=key)
     out = []
     for root in (systems, features):
         ET.indent(root)

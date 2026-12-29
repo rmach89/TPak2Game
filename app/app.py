@@ -57,8 +57,9 @@ def shade(c, k):
 
 
 class App:
-    def __init__(self, screen):
+    def __init__(self, screen, only=None):
         self.screen = screen
+        self.only = only        # (accessory, system, ROM) when the menu only wants that game played
         self.fonts, self.plates, self.buttons = {}, {}, []
         self.stage, self.still, self.born = None, None, time.time()
         self.sel, self.top = 0, 0
@@ -82,8 +83,11 @@ class App:
         self.restart = False
         self.running, self.dirty, self.result, self.worker = True, True, None, None
         self.newer, self.again = None, False                  # a newer release; whether to open again after closing
-        threading.Thread(target=lambda: setattr(self, "newer", tpak.newer_version()), daemon=True).start()
         self.resize()
+        if only:
+            self.job(self.load_one, self.play_one, "Starting the game...")
+            return
+        threading.Thread(target=lambda: setattr(self, "newer", tpak.newer_version()), daemon=True).start()
         self.job(self.load, self.offer_pictures)
 
     def resize(self):
@@ -116,6 +120,16 @@ class App:
         if self.region not in guide.REGIONS:
             self.region = tpak.guess_region(self.library)
         tpak.load_new({g["path"]: self.matches(g) for g in self.library})
+        tpak.offer_gadgets(self.gb)
+
+    def load_one(self):
+        """The game that the menu asked for. The others are only read when there's one to pick for player 2."""
+        key, system, rom = self.only
+        game = tpak.gb_game(rom, system)
+        self.gb = [game] + ([x for x in tpak.scan_gb() if x["path"] != rom] if gbplay.ACCESSORIES[key].get("players") == (2, 2) else [])
+
+    def play_one(self):
+        self.set_gadget(self.only[0], self.gb[0])
 
     def matches(self, g):
         """Game Boy games to load for an N64 game without being asked."""
@@ -874,8 +888,11 @@ class App:
         got = {}
 
         def done():
-            self.refresh()
             n = len(g["session"].pictures)
+            if self.only:
+                self.pages = []
+            else:
+                self.refresh()
             if got["wrong"]:
                 self.tell("The game stopped", got["wrong"])
             elif n:
@@ -2358,6 +2375,8 @@ class App:
             self.draw_game(time.time())
         elif self.pages:
             self.draw_page()
+        elif self.only:
+            pass
         elif self.mover:
             self.draw_mover()
         elif self.picker:
@@ -2896,6 +2915,7 @@ def play(app, pads, events):
 
 
 def main():
+    only = tuple(sys.argv[2:5]) if len(sys.argv) == 5 and sys.argv[1] == "--play" else None
     pygame.display.init()
     pygame.font.init()
     pygame.display.set_caption("TPak2Game")
@@ -2912,10 +2932,12 @@ def main():
     except (ImportError, pygame.error) as e:
         tpak.log(f"no gamepad support: {e}")
         pads = None
-    app, clock = App(screen), pygame.time.Clock()
+    app, clock = App(screen, only), pygame.time.Clock()
     signal.signal(signal.SIGTERM, lambda *_: setattr(app, "running", False))      # so that a game's save is kept
     while app.running:
         events = pygame.event.get()
+        if pygame.mouse.get_visible() == app.playing():
+            pygame.mouse.set_visible(not app.playing())
         if app.playing():
             for e in events:
                 if e.type == pygame.QUIT:
@@ -2948,7 +2970,11 @@ def main():
             app.act(a)
         if app.result:
             app.finish_job()
-        app.offer_update()
+        if app.only:
+            if not (app.busy or app.dialog or app.pages or app.naming or app.game_on):
+                break                                          # back to the menu
+        else:
+            app.offer_update()
         if app.toast and time.time() > app.toast_until:
             app.toast, app.dirty = None, True
         if app.dirty:
@@ -2968,7 +2994,7 @@ def main():
     pygame.quit()
     if app.again:
         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
-    if tpak.load_state().get("reload"):
+    if not only and tpak.load_state().get("reload"):
         App.after_closing(f"python3 '{tpak.__file__}' reload")
 
 

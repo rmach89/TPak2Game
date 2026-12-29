@@ -397,17 +397,19 @@ def guess_region(games):
     return max(REGIONS, key=found.count)
 
 
+def gb_game(path, system):
+    path = Path(path)
+    info = gb_header(path) or {}
+    return {
+        "path": str(path), "name": label(path), "system": system,
+        "title": info.get("title", ""), "japan": info.get("japan"), "tags": tagged_regions(path),
+        "color": info.get("color", system == "gbc"), "color_only": info.get("color_only", system == "gbc"), "ram": info.get("ram"),
+        "key": norm(info.get("title", "") + " " + path.stem),
+    }
+
+
 def scan_gb():
-    games = []
-    for system in ("gb", "gbc"):
-        for path in walk(ROMS / system, GB_EXTS + ARCHIVES):
-            info = gb_header(path) or {}
-            games.append({
-                "path": str(path), "name": label(path), "system": system,
-                "title": info.get("title", ""), "japan": info.get("japan"), "tags": tagged_regions(path),
-                "color": info.get("color", system == "gbc"), "color_only": info.get("color_only", system == "gbc"), "ram": info.get("ram"),
-                "key": norm(info.get("title", "") + " " + path.stem),
-            })
+    games = [gb_game(path, system) for system in ("gb", "gbc") for path in walk(ROMS / system, GB_EXTS + ARCHIVES)]
     return sorted(games, key=lambda g: norm(g["name"]))
 
 
@@ -1045,8 +1047,9 @@ def write_menu(state):
     towers = {n64 for n64 in games if has_tower(n64)}
     changed = False
     try:
-        if (games or hippos.ON and installed()) and esmenu.available():
-            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games, several, Path(__file__), towers)):
+        gadgets = state.get("gadgets") or {}
+        if (games or any(gadgets.values()) or hippos.ON and installed()) and esmenu.available():
+            for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games, several, Path(__file__), towers, gadgets, CONF)):
                 if not path.exists() or path.read_bytes() != data:
                     write_atomic(path, data)
                     changed = True
@@ -1064,6 +1067,53 @@ def write_menu(state):
     if changed:
         state["reload"] = True
     return changed
+
+
+def offer_gadgets(gb=None):
+    """Have the menu offer the accessories that fit this library's Game Boy games. gb is what scan_gb() found, when that's known."""
+    import gbplay
+    if gb is None:
+        gb = scan_gb() if gbplay.loads() else []
+    fit = {s: [(a["name"].upper(), k) for k, a in gbplay.ACCESSORIES.items() if any(x["system"] == s and gbplay.fits(k, x) for x in gb)] if gbplay.loads() else []
+           for s in ("gb", "gbc")}
+    with locked():
+        state = load_state()
+        if {k: [tuple(x) for x in v] for k, v in (state.get("gadgets") or {}).items()} != fit:
+            state["gadgets"] = fit
+            write_menu(state)
+            save_state(state)
+
+
+def gadget_for(command):
+    """(accessory, system, ROM) when the menu starts a Game Boy game with an accessory, else None."""
+    word = lambda option: command[command.index(option) + 1] if option in command[:-1] else ""
+    system, rom = word("-system"), word("-rom")
+    if system not in ("gb", "gbc") or not rom:
+        return None
+    import gbplay
+    rom = os.path.abspath(rom)
+    name = Path(rom).name.replace("=", "").replace("#", "")
+    key = conf_get(f'{system}["{name}"].{esmenu.ACCESSORY}')
+    if key in (None, "", "auto"):                              # one for the whole system only goes to games that know it
+        key = conf_get(f"{system}.{esmenu.ACCESSORY}")
+        if key not in gbplay.ACCESSORIES or not gbplay.fits(key, gb_game(rom, system)):
+            return None
+    return (key, system, rom) if key in gbplay.ACCESSORIES and gbplay.loads() else None
+
+
+def play_gadget(command):
+    """Start that game in the app's own window. False when there's nothing plugged in, or when it couldn't be started."""
+    try:
+        found = gadget_for(command)
+        if not found:
+            return False
+        code = subprocess.run([sys.executable, str(HERE / "app.py"), "--play", *found], check=False).returncode
+        if code:
+            log(f"accessory: the window ended with {code}, so the game opens as usual")
+        return not code
+    except Exception as e:                                      # whatever happens, the game starts
+        log(f"accessory: {e!r}")
+        return False
 
 
 def menu_pending(state):
@@ -1220,6 +1270,9 @@ def eject_all():
                 off(rom, False)
             except (PakError, OSError) as e:
                 log(f"{kind} {rom}: {e!r}")
+    with contextlib.suppress(OSError):
+        lines = CONF.read_text("utf-8", "surrogateescape").splitlines()
+        conf_edit(dict.fromkeys(k for k in (line.partition("=")[0].strip() for line in lines) if k.endswith("." + esmenu.ACCESSORY) and not k.startswith("#")))
     left = list(load_state()["links"])
     print(f"Took {'all' if not left else 'most'} Game Boy cartridges out of the N64 games.")
     return not left
@@ -1583,7 +1636,9 @@ def with_emulator(command, emulator, core):
 
 
 def launch(command):
-    """Start an N64 game for EmulationStation: in RetroArch, or in the standalone emulator."""
+    """Start a game for EmulationStation: in RetroArch, in the standalone emulator, or with a Game Boy accessory."""
+    if play_gadget(command):
+        sys.exit(0)
     n64, several, engine = make_ready(command)
     if hippos.ON:
         sys.exit(launch_on_hippos(command, several))
@@ -3111,6 +3166,8 @@ if __name__ == "__main__":
         elif cmd == "sync":
             sync_all()
         elif cmd == "menu-on":
+            if "gadgets" not in load_state():
+                offer_gadgets()
             menu_on("now" in args)
         elif cmd == "reload":
             reload_menu()
