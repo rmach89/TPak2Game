@@ -234,7 +234,7 @@ def test_lists_only_what_fits(t,monkeypatch):
         a.region=region; a.apply_region(); a.sel=[g['name'] for g in a.n64].index(want); a.choose(); a.draw(); return [x['name'] for x in a.picker['items']]
     assert names('Pokemon Stadium')==['Real cartridge','Pokemon - Red Version','Pokemon - Blue Version']
     assert names("Mickey's Speedway USA")==['Real cartridge'] and 'None of your' in a.picker['note'] and a.works_with(a.picker['game'])==["Mickey's Speedway USA"]
-    a.act('alt'); a.draw(); assert len(a.picker['items'])==len(a.gb)+1; a.act('alt'); assert len(a.picker['items'])==1
+    a.act('guide'); a.draw(); assert [i[0] for i in a.pages[-1]['items']]==["My game isn't listed"]; a.act('ok'); a.draw(); assert not a.pages and len(a.picker['items'])==len(a.gb)+1; a.act('guide'); a.draw(); assert "My game isn't listed" not in [i[0] for i in a.pages[-1]['items']] if a.pages else True; a.pages=[]; a.act('back'); assert len(a.picker['items'])==1; a.act('alt'); assert len(a.picker['items'])==1 and not a.pages
     assert names('Pokemon Stadium 2','Europe')==['Real cartridge','Pokemon - Red Version','Pokemon - Blue Version','Pokemon - Gold Version']   # a .7z, by its name
 def test_every_supported_name_is_guessed(t):
     import guide

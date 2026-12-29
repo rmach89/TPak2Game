@@ -241,10 +241,11 @@ class App:
         link = self.state["links"].get(self.picker["game"]["path"])
         return tpak.carts_in(link).get(player) if link else None
 
-    def toggle_all(self):
-        p = self.picker
-        p["all"] = not p["all"]
-        p["note"] = "All your Game Boy games. Most won't do anything here" if p["all"] else p["why"]
+    def show_all(self, on=True):
+        """Every Game Boy game, for a hack that goes by another name. Back returns to the ones that fit."""
+        p, self.pages = self.picker, []
+        p["all"] = on
+        p["note"] = "All your Game Boy games. Most won't do anything here" if on else p["why"]
         p["top"] = 0
         self.fill_picker()
 
@@ -661,6 +662,10 @@ class App:
             (x["name"], lambda x=x: tpak.save_line(x["path"], x["system"]) or "Has a save", lambda x=x: self.open_cart(x)) for x in games],
             lambda p, *box: self.draw_save(tpak.about_save(games[p["sel"]]["path"], tpak.save_file(games[p["sel"]]["path"], games[p["sel"]]["system"])), *box))
 
+    def unlisted(self):
+        """Whether there are Game Boy games that the cartridge list leaves out."""
+        return not self.picker["all"] and len(self.gb) > len(self.picker["right"])
+
     def open_more(self):
         p = self.picker
         x = p["items"][p["sel"]] if p["items"] else None
@@ -678,6 +683,8 @@ class App:
                 items.append(("Pokédex", "What's missing, and where to get it", lambda: self.open_dex(x["path"])))
         if g and self.picker["several"]:
             items.append(("Lineups", "Remember who has which cartridge", lambda: self.open_lineups(g)))
+        if g and self.unlisted():
+            items.append(("My game isn't listed", "For ROM hacks: shows all your Game Boy games", self.show_all))
         if items:
             self.open_page(x["name"] if x else "More", "", items, x and (lambda p, *box: self.draw_save(tpak.about_save(x["path"], save), *box, there=save.exists())))
 
@@ -1135,6 +1142,8 @@ class App:
         elif self.picker:
             if a == "ok":
                 self.pick()
+            elif a == "back" and self.picker["all"]:
+                self.show_all(False)
             elif a == "back":
                 self.picker = None
             elif a in ("left", "right") and self.picker["several"]:
@@ -1144,8 +1153,6 @@ class App:
                     self.take_out(self.picker["game"], self.picker["player"])
             elif a == "japan":
                 self.toggle_cart()
-            elif a == "alt" and self.gb:
-                self.toggle_all()
             elif a == "guide":
                 self.open_more()
         elif self.real:
@@ -1838,9 +1845,7 @@ class App:
             hints.append(("n", "Del", f"Take out player {p['player']}'s" if p["several"] and self.W > 900 else "Take out", "eject"))
         if link and x and not real and not none and x["path"] not in [c["gb"] for c in tpak.carts_in(link).values()]:
             hints.append(("SELECT", "J", "Unload" if x["path"] in link.get("loaded", ()) else "Load", "japan"))
-        if self.gb:
-            hints.append(("w", "A", "Show matching" if p["all"] else "Show all", "alt"))
-        if x and (not (real or none) or p["several"]):
+        if x and not (real or none) or p["several"] or self.unlisted():
             hints.append(("START", "G", "More", "guide"))
         if not [i for i in p["items"] if i not in (REAL, NONE)]:                               # nothing fits: say what would
             works = self.works_with(g)

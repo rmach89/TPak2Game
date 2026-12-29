@@ -65,6 +65,8 @@ Game Settings.
 **Lineups** remember who has which cartridge. Keep one as "Family Night", and next time it plugs them all in at once. They're under
 **Tools**, and under **More** in the cartridge list.
 
+**Is a ROM hack missing from the cartridge list?** Choose **More**, then **My game isn't listed**, to pick from all your Game Boy games.
+
 ![Lineups](images/lineups.png)
 
 Mario Golf and Mario Tennis with two or more cartridges open in Batocera's standalone Mupen64Plus instead of RetroArch,
@@ -115,7 +117,7 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 | Bottom button | Esc or Backspace | Go back |
 | Top button | Del | Eject; in the cartridge list, take out the selected player's cartridge |
 | Top button | P | Get pictures (guide); switch to another game (Move Pokémon) |
-| Left button | A | Tools (main screen); show all or only matching games (cartridge list), or all Pokémon (Pokédex) |
+| Left button | A | Tools (main screen); show all Pokémon or only the missing ones (Pokédex) |
 | | R | Restart the game menu, when the app offers it. It's in Tools too |
 | L1 / R1 | Page Up / Page Down | Jump through a long list; change box (Move Pokémon) |
 | L1 | M | Move Pokémon (from the main screen) |
