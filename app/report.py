@@ -28,7 +28,34 @@ PROBLEMS = (
     ("Something in this app", "Lists, pictures, updates or the text"),
     ("Something else", "Say what it is in the next step"),
 )
+# What nobody has reported to work yet. Take one off this list, and its mark off the README, once someone has
+UNTESTED = (
+    ("Game Boy Printer", "Printing from a Game Boy game"),
+    ("Game Boy Camera with a webcam", "Taking photos, or using a picture"),
+    ("Infrared for two players", "Mystery Gift and other games"),
+    ("4-player adapter", "F-1 Race, Wave Race and others"),
+    ("Another Game Boy accessory", "Barcodes, tilt, Pokémon Pikachu 2 and the rest"),
+    ("Link cable", "Trading or battling between two games"),
+    ("Pokémon Stadium 2", "GB Tower, or several players"),
+    ("Mario Golf, Mario Tennis or another game", "Any N64 game besides Pokémon Stadium"),
+    ("Real cartridges", "Copying or playing live with a raphnet adapter"),
+    ("Real controllers", "N64 controllers, real Memory Paks and Rumble Paks"),
+    ("Hey You, Pikachu!", "Talking to Pikachu with a microphone"),
+    ("Bio Sensor", "Bio Tetris in Tetris 64"),
+    ("64DD disks", "F-Zero X with its Expansion Kit"),
+    ("Celebi event", "In Pokémon Crystal"),
+    ("Achievements", "In GB Tower or with several players"),
+    ("Cartridge pictures in the game list", "The option under Tools"),
+    ("HippOS", "Anything on a HippOS computer"),
+    ("Batocera 42 or 43", "Anything on an older Batocera"),
+    ("Something else", "Say what it is in the next step"),
+)
 MAX_DETAILS = 600
+
+
+def title(name, worked=None):
+    """The first line of a report. worked is None for a problem, or how a test went."""
+    return name if worked is None else f"Test: {name} {'works' if worked else 'does not work right'}"
 
 
 def private_values():

@@ -6,11 +6,17 @@ Plug your Game Boy games into your N64 games on [Batocera](https://batocera.org)
 keep one save between them. Play Pokémon Red on the Game Boy, open Pokémon Stadium with the same team, then go
 straight back.
 
+It has grown a little beyond that. It also handles **N64 accessories**, such as Memory Paks, the GB Tower and the Hey You, Pikachu! microphone,
+and **Game Boy accessories**, such as the Printer, infrared and the 4-player adapter.
+
 ![The main screen](images/main.png)
 
 > **New, and tried on one real Batocera machine so far.** There, Pokémon Stadium loaded a team from a Pokémon Yellow save, GB Tower ran, and
 > the menu option and updates worked. The rest is covered by automated tests only. Copy your `saves` folder somewhere safe before you
 > start, and please [help test it](#help-test-it).
+>
+> **Using something marked *not tested yet*?** Please tell the developer how it went, also when it worked. In the app, press **R1** (or B), tick
+> **I'm testing something nobody has confirmed yet**, pick what you tested, and press Send. Once someone confirms it, the mark goes.
 
 > **Use your own games.** TPak2Game is for hardware and games that you own. We don't condone piracy. The app comes with no games, doesn't
 > download any, and doesn't link to any. Please don't ask for them here.
@@ -87,22 +93,24 @@ This list is the app's own Game Guide. It has not been checked by playing every 
 ## Accessories
 
 What this app adds to Batocera, and what works there without it. "Real" means the actual accessory, through a
-[raphnet adapter](#real-cartridges) with **Real controllers** turned on.
+[raphnet adapter](#real-cartridges) with **Real controllers** turned on. Things marked *not tested yet* passed the app's own tests, but nobody has
+reported using them for real.
+
+### For the N64
 
 | Accessory | Batocera by itself | With TPak2Game |
 |---|---|---|
 | **Transfer Pak**, player 1 | Only by renaming files and changing settings by hand | Pick a cartridge from a list, with one shared save |
-| **Transfer Paks**, players 2 to 4 | No | Yes, on the N64 games with several cartridges |
+| **Transfer Paks**, players 2 to 4 | No | Yes, on the N64 games with several cartridges. Tested in Pokémon Stadium |
 | **GB Tower** in Pokémon Stadium | No | Yes, on a PC with Batocera |
-| **Transfer Pak**, real | No | Copy, write back and play live *(experimental)* |
-| **Controller Pak** (Memory Pak), emulated | Yes, one per game | Also move saves between games and files |
-| **Controller Pak**, real | No | Copy, write, and use in games *(experimental)* |
+| **Transfer Pak**, real | No | Copy, write back and play live *(not tested yet)* |
+| **Controller Pak** (Memory Pak), emulated | Yes, one per game | Also move saves between games and files *(not tested yet)* |
+| **Controller Pak**, real | No | Copy, write, and use in games *(not tested yet)* |
 | **Rumble Pak**, emulated | Yes, with a gamepad that vibrates | The same |
-| **Rumble Pak**, real | No | Yes *(experimental)* |
-| **Bio Sensor** (Tetris 64) | No | Yes, with a steady pretend pulse |
-| **Voice Recognition Unit** (Hey You, Pikachu!) | No | Yes, with a microphone, on a PC *(experimental)* |
-| **Game Boy Camera** photos | No | Saves them as pictures |
-| **64DD disk with a cartridge** (F-Zero X Expansion Kit) | Only by renaming files by hand | Pick the disk from a list |
+| **Rumble Pak**, real | No | Yes *(not tested yet)* |
+| **Bio Sensor** (Tetris 64) | No | Yes, with a steady pretend pulse *(not tested yet)* |
+| **Voice Recognition Unit** (Hey You, Pikachu!) | No | Yes, with a microphone, on a PC *(not tested yet)* |
+| **64DD disk with a cartridge** (F-Zero X Expansion Kit) | Only by renaming files by hand | Pick the disk from a list *(not tested yet)* |
 
 **Other controllers.** Many unusual ones talk to the N64 exactly as a normal controller does, so they should work wherever a real N64
 controller does. That goes for the ASCIIWHEEL 64, Hori Mini Pad 64, Tsuricon 64, The Glove by Reality Quest and the Dance Dance Revolution
@@ -110,6 +118,29 @@ dance pad. The **Densha de Go! 64** train controller does too, but its game only
 it in the second port of a dual adapter: the app puts it in port 3 for that game. Nobody has tried any of these with this app yet.
 
 **Not possible:** the Capture Cassette and the SmartMedia cartridge of Mario no Photopi. No part of the emulators here knows them.
+
+### For the Game Boy and Game Boy Color
+
+These are under **Tools**, **Accessories**, **Game Boy accessories**, and need a PC (x86_64). [How to use them](#game-boy-accessories).
+
+| Accessory | Batocera by itself | With TPak2Game |
+|---|---|---|
+| **Link cable** | Yes, but two different games need a text file made by hand | Pick two games, with their normal saves *(not tested yet)* |
+| **Game Boy Printer** | No | Printouts are saved as pictures *(not tested yet)* |
+| **Game Boy Camera** | The game runs | Takes photos with a webcam or a picture, prints them, and saves them as pictures *(not tested yet)* |
+| **4-player adapter** | No | One game on up to four Game Boys *(not tested yet)* |
+| **Infrared**, two players | No | Mystery Gift and other games, for Game Boy Color and the Hudson cartridges with infrared *(not tested yet)* |
+| **Pokémon Pikachu 2** | No | Pick the gift you get in Pokémon Crystal *(not tested yet)* |
+| **Tilt** cartridges (Kirby Tilt 'n' Tumble) | Depends on the emulator | With the left stick *(not tested yet)* |
+| **Dance pad** (Dance Dance Revolution GB) | No | The four round buttons are arrows too *(not tested yet)* |
+| **Barcode Boy** and the **Barcode Taisen** reader | No | Pick a card or type a barcode's numbers *(not tested yet)* |
+| **Turbo File GB** (RPG Tsukuru) | No | Keeps its memory between games *(not tested yet)* |
+| **Full Changer**, **Pocket Sakura**, **TV remotes**, **bright light** | No | Press a button to send the signal *(not tested yet)* |
+| **Pocket Sonar** | No | It looks at a picture instead of a lake *(not tested yet)* |
+| **Sewing machines** and the **WorkBoy** keyboard | No | Shows the stitches; type on a normal keyboard *(not tested yet)* |
+
+**Not possible:** the Mobile Adapter GB, because Nintendo's servers for it closed long ago. The GB Kiss Link and a few toys for a single game aren't
+included. Super Game Boy borders and colors already work in Batocera's own emulators.
 
 ## Use
 
@@ -197,6 +228,39 @@ start the pair from **Game Boy (2 Players)** in the main menu.
 
 > **New in 1.7.** It uses TGB Dual, which comes with Batocera. The app's part is covered by automated tests; no real trade has been tried yet.
 
+### Game Boy accessories
+
+![The list of Game Boy accessories](images/gameboy-accessories.png)
+
+Choose **Accessories** in Tools, then **Game Boy accessories**. Pick an accessory and a game, and it opens right there. It uses the game's normal
+save, which is backed up first, and what you do is there when you play it from the usual menu.
+
+![A Game Boy game with its printout coming up at the side](images/printer.png)
+
+*The Printer: each printout goes to your Screenshots. This is a test cartridge made for the app.*
+
+| Pad | Key | |
+|---|---|---|
+| Right / bottom button | X / Z | A / B |
+| Start / Select | Enter / Right Shift | Start / Select |
+| L1 or R1 | Tab | The accessory's button: swipe the card, send the gift |
+| Select + Start | Esc | Menu: keep playing, another card or gift, quit |
+
+- **Infrared** needs two games with saves of their own. **New copy** makes a second one.
+- **The 4-player adapter** needs a controller for everyone. All four play the same game, and only player 1's progress is saved.
+- **The Camera** uses a webcam, or any picture in your Screenshots folder. **Camera photos** then saves the album as pictures.
+- **Gold, Silver and Crystal** keep the right time, also when you go back and forth.
+
+![Four linked Game Boys on one screen](images/four-game-boys.png)
+
+*Four linked Game Boys, with the same test cartridge.*
+
+Your other Game Boy games keep using Batocera's own emulators. The accessories run in a copy of [GBE+](https://github.com/shonumi/gbe-plus) that comes with
+this app. GitHub checks every week whether there's a newer one, but you only get it with an update of this app.
+
+> **New in 1.8, and not tested with a real game yet.** The Printer, infrared, 4 players and the Camera were tested with small cartridges made for that.
+> The rest follows GBE+'s research on the real accessories. Please [say how it goes](#report-a-problem-or-a-test).
+
 ### Hey You, Pikachu!
 
 This game needs its own microphone. With the American version in your library, **Accessories** in Tools has a page that lets it use your computer's microphone.
@@ -210,7 +274,11 @@ This game needs its own microphone. With the American version in your library, *
 
 ### Tools
 
-Press the **left button** (or A) on the main screen. The things for N64 add-ons are together under **Accessories**.
+![The Tools page](images/tools.png)
+
+Press the **left button** (or A) on the main screen. Everything that plugs in is together under **Accessories**.
+
+- **Help** shows how to do things, step by step. **New in 1.8.**
 
 - **Game Boy saves** shows what's in a Pokémon save: trainer, badges, play time, Pokémon caught and the team. Works with Red, Blue,
   Yellow, Gold, Silver and Crystal, but not the Japanese versions. You can also make a copy for someone here.
@@ -225,8 +293,12 @@ Press the **left button** (or A) on the main screen. The things for N64 add-ons 
 - **64DD disks**, under Accessories, puts a disk with a cartridge that takes one. It shows up when there's a `.ndd` file in `roms/n64dd`. You need your own copy of
   the 64DD's ROM, as `bios/64DD_IPL.bin`. **New in 1.7.**
 - **Camera photos**, under Accessories, saves the photos of a Game Boy Camera save as pictures, in your Screenshots. **New in 1.6.**
+- **Cartridge pictures** also puts the pictures that this app got in the game menu's own list (`gamelist.xml`), so themes can show them. It's off until you
+  turn it on, only fills in games without a cartridge picture, and changes nothing else. **New in 1.8** *(not tested yet)*.
 - **Memory Paks**, **Real controllers** and the **Bio Sensor**: see below.
 - **Lineups**, **Move Pokémon** and **Report a problem** are here as well.
+
+![The Help page](images/help.png)
 
 ![Older saves with what's in them](images/older.png)
 
@@ -323,7 +395,8 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 
 ![Choosing and loading cartridges](images/choose.png)
 
-It only reads your `gamelist.xml` files. In your ROM folders it adds two links beside each linked N64 game, an
+It only reads your `gamelist.xml` files. If you turn on **Cartridge pictures** under [Tools](#tools), it hands its pictures to the game menu, and the menu
+adds them to those files itself. In your ROM folders it adds two links beside each linked N64 game, an
 unpacked copy if that game was zipped (it asks first), and the copies you make with New copy. Eject removes the links and puts the game's settings back.
 
 ## Real cartridges
@@ -418,6 +491,7 @@ these, your report helps, also when everything works:
 - [ ] Pokémon Stadium 2, with GB Tower and with several players
 - [ ] Mario Golf, Mario Tennis, Perfect Dark, Mickey's Speedway USA and the Japanese games
 - [ ] A trade over the link cable
+- [ ] Game Boy accessories: the Printer, the Camera with a webcam, Mystery Gift, the 4-player adapter, and any of the others
 - [ ] A raphnet adapter: copying a cartridge or Memory Pak, and Real controllers
 - [ ] Unusual controllers, such as the Densha de Go! 64 train controller or The Glove
 - [ ] Hey You, Pikachu! with a microphone, and Bio Tetris
@@ -425,14 +499,16 @@ these, your report helps, also when everything works:
 - [ ] F-Zero X with its Expansion Kit
 - [ ] HippOS, and Batocera 42 or 43
 
-Try things with saves you can afford to lose. Then use **Report a problem** in the app, or
-[open an issue](https://github.com/rmach89/TPak2Game/issues). Say what you tried, on which system, and what happened.
+Try things with saves you can afford to lose. Then press **R1** (or B) in the app, tick **I'm testing something nobody has confirmed yet**, pick what
+you tested and say whether it works. You can also [open an issue](https://github.com/rmach89/TPak2Game/issues). Say what you tried, on which system,
+and what happened.
 
-## Report a problem
+## Report a problem or a test
 
-![Report a problem](images/report.png)
+![Report a test](images/report.png)
 
-Press **R1** (or B) on the main screen. Pick what's wrong, write a few words if you like, and look through what will be sent.
+Press **R1** (or B) on the main screen. Did you try something that's marked *not tested yet*? Tick the box at the top (**Select**, or J), pick what it
+was, and say whether it works. Otherwise pick what's wrong. Then write a few words if you like, and look through what will be sent.
 Then it becomes an issue on [this project's page](https://github.com/rmach89/TPak2Game/issues), with the app's log and the log
 of the last N64 game. You don't need a GitHub account, and can send 5 a day.
 
@@ -472,6 +548,9 @@ To publish a new version, raise the number in `app/version.txt` and push to `mai
 release that `install.sh`, the app's update check, BUA and SBUA all download. If the app changed and the number didn't, the
 check fails to remind you.
 
+`.github/workflows/gbe-check.yml` looks for a newer GBE+ every week, builds and tests it, and opens an issue. Nothing changes by itself. When someone
+confirms a feature, take it off `UNTESTED` in `app/report.py` and take its mark off this page.
+
 `tools/make_where.py` makes the Pokédex's list of places from pret's projects.
 
 `bua/` holds the add-on for [BUA](https://github.com/batocera-unofficial-addons/batocera-unofficial-addons) and
@@ -498,6 +577,8 @@ GPL-2.0-or-later, see [LICENSE](LICENSE). Written with Claude.
 - Hey You, Pikachu! is heard by [PocketSphinx](https://github.com/cmusphinx/pocketsphinx) and its American English sounds, by Carnegie Mellon
   University (BSD). `engine/listen/build.sh` builds `app/listen.so` and `app/speech.zip`. What the game's sound codes mean was worked out with
   the help of the word list in [gopher64](https://github.com/gopher64/gopher64); the list itself isn't included.
+- Game Boy accessories run in [GBE+](https://github.com/shonumi/gbe-plus) by Daniel Baxter (Shonumi) (GPL-2.0), with changes for this app. He worked out how
+  nearly all of them talk to the Game Boy, and wrote down the numbers on the cards. `engine/gameboy/build.sh` builds `app/gameboy.so` and `app/gameboy.zip`.
 - How the raphnet adapters and the Transfer Pak are spoken to was learned from the published source of
   [raphnet's tools](https://github.com/raphnet/gcn64tools) and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core).
   This app has its own code for it. Please don't send questions about this app to raphnet.

@@ -30,7 +30,7 @@ main() {
     rm -f "$ES/es_systems_tpak2game.cfg" "$ES/es_features_tpak2game.cfg"
     # everything but the user's own files
     for f in "$APP"/* "$APP/.lock"; do
-        case "${f##*/}" in state.json|backups|cartridges|real-cartridges|memory-paks|camera) ;; *) rm -rf "$f" ;; esac
+        case "${f##*/}" in state.json|backups|cartridges|real-cartridges|memory-paks|camera|gameboy) ;; *) rm -rf "$f" ;; esac
     done
     rm -f "$SYSTEM/logs/tpak2game.log" "$SYSTEM/logs/tpak2game.old"
     [ "$1" = --all ] && rm -rf "${APP:?}"

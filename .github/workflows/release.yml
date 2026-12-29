@@ -19,6 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pytest pygame
+      - run: sudo apt-get update -q && sudo apt-get install -yq libsdl2-2.0-0       # for the Game Boy accessories
       - run: python -m pytest -q tests
       - name: Release a new version
         if: github.event_name == 'push'

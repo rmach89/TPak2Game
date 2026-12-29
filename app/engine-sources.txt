@@ -10,6 +10,8 @@ achieve.so: this app's own (GPL-2.0-or-later), with RetroAchievements' library r
 listen.so: this app's own (GPL-2.0-or-later), with PocketSphinx 5.1.1 in it, BSD (below)
 speech.zip: PocketSphinx's American English acoustic model, BSD (below)
   https://pypi.org/project/pocketsphinx/5.1.1/
+gameboy.so and gameboy.zip: the Game Boy of GBE+ by Daniel Baxter (Shonumi), GPL-2.0, changed for this app
+  https://github.com/shonumi/gbe-plus at 4db249feade51e827d9690b28106b1273f2feebe
 The patches and the build script are in https://github.com/rmach89/TPak2Game, folder engine.
 
 rcheevos:

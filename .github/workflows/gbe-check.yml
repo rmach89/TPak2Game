@@ -1,0 +1,66 @@
+# Once a week: is there a newer GBE+ (the Game Boy for the accessories)? Then builds the app's version of it, runs the accessory
+# tests, and opens an issue that says how that went. Nothing in the app changes until someone puts the new commit in
+# engine/gameboy/build.sh.
+name: Check for a newer GBE+
+on:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look for a newer version
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          have=$(sed -n 's/^COMMIT=${GBE_COMMIT:-\(.*\)}$/\1/p' engine/gameboy/build.sh)
+          new=$(git ls-remote https://github.com/shonumi/gbe-plus HEAD | cut -f1)
+          test -n "$have" && test -n "$new"
+          echo "have=$have" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          if [ "$have" = "$new" ]; then echo "Already the newest."; exit 0; fi
+          known=$(gh issue list --state open --search "Newer GBE+ in:title" --json title --jq '.[].title' | grep -c "GBE+" || true)
+          if [ "$known" = 0 ]; then echo "tell=yes" >> "$GITHUB_OUTPUT"; else echo "There's an open issue about it already."; fi
+      - name: Build it
+        if: steps.look.outputs.tell == 'yes'
+        id: build
+        continue-on-error: true
+        env:
+          GBE_COMMIT: ${{ steps.look.outputs.new }}
+          OUT: /tmp/newer
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq libsdl2-dev
+          mkdir -p /tmp/newer
+          engine/gameboy/build.sh
+      - name: Test it
+        if: steps.look.outputs.tell == 'yes' && steps.build.outcome == 'success'
+        id: test
+        continue-on-error: true
+        env:
+          TPAK_GAMEBOY: /tmp/newer/gameboy.so
+        run: |
+          pip install --break-system-packages pytest pygame
+          python3 -m pytest -q tests/test_gadgets.py
+      - name: Open an issue
+        if: steps.look.outputs.tell == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAVE: ${{ steps.look.outputs.have }}
+          NEW: ${{ steps.look.outputs.new }}
+          BUILD: ${{ steps.build.outcome }}
+          TEST: ${{ steps.test.outcome }}
+        run: |
+          if [ "$BUILD" != success ]; then how="It doesn't build with this app's changes, so those need work first."
+          elif [ "$TEST" != success ]; then how="It builds, but the accessory tests fail."
+          else how="It builds, and the accessory tests pass."; fi
+          gh issue create --title "Newer GBE+ (${NEW:0:7})" --body "$how
+
+          What's new: https://github.com/shonumi/gbe-plus/compare/$HAVE...$NEW
+
+          The app still uses the old one. To update it, put the new commit in engine/gameboy/build.sh, run that script, raise app/version.txt and make a release."

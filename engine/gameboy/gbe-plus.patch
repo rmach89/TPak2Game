@@ -1,0 +1,193 @@
+diff --git a/src/common/osd.cpp b/src/common/osd.cpp
+index 76c827a..5958ab4 100644
+--- a/src/common/osd.cpp
++++ b/src/common/osd.cpp
+@@ -333,6 +333,8 @@ void draw_osd_msg(std::string osd_text, std::vector <u32> &osd_surface, u8 x_off
+ /****** Sets OSD message and default duration of 180 frames - Used by cores directly ******/
+ void set_osd_msg(std::string osd_text)
+ {
++	if(!config::use_osd) { return; }
++
+ 	config::osd_message = osd_text;
+ 	config::osd_count = 180;
+ }
+diff --git a/src/dmg/camera.cpp b/src/dmg/camera.cpp
+index 508d990..c2560bc 100644
+--- a/src/dmg/camera.cpp
++++ b/src/dmg/camera.cpp
+@@ -12,6 +12,9 @@
+ // Loads external images into the GB Camera, converts them, and saves them
+ 
+ #include "mmu.h"
++
++//TPak2Game: fills the 14x16 tiles of a new photo, seen with these camera settings
++extern void tpak_take_picture(const u8* settings, u8* tiles);
+ #include "common/util.h"
+ 
+ /****** Performs write operations specific to the GB Camera ******/
+@@ -55,6 +58,7 @@ void DMG_MMU::cam_write(u16 address, u8 value)
+ 			u8 reg_id = (address - 0xA000) % 0x80;
+ 
+ 			if(reg_id <= 53) { cart.cam_reg[reg_id] = value; }
++			if((reg_id == 0) && (value & 0x1)) { tpak_take_picture(&cart.cam_reg[0], &random_access_bank[0][0x100]); }
+ 			if(reg_id == 0) { cart.cam_reg[0] &= ~0x1; }
+ 		}
+ 	}
+diff --git a/src/dmg/core.cpp b/src/dmg/core.cpp
+index 8b6c3c2..836f47e 100644
+--- a/src/dmg/core.cpp
++++ b/src/dmg/core.cpp
+@@ -664,8 +664,12 @@ void DMG_core::step()
+ 					u32 current_time = SDL_GetTicks();
+ 					u32 timeout = 0;
+ 
++					u32 tpak_times = 0;
++
+ 					while(core_cpu.controllers.serial_io.sio_stat.sync)
+ 					{
++						tpak_wait(tpak_times);
++						if(tpak_over()) { break; }
+ 						core_cpu.controllers.serial_io.receive_byte();
+ 						if(core_cpu.controllers.serial_io.is_master) { core_cpu.controllers.serial_io.four_player_request_sync(); }
+ 
+diff --git a/src/dmg/dmg07.cpp b/src/dmg/dmg07.cpp
+index a4e7cd8..f831659 100644
+--- a/src/dmg/dmg07.cpp
++++ b/src/dmg/dmg07.cpp
+@@ -135,7 +135,8 @@ void DMG_SIO::four_player_process_network_communication()
+ 		}
+ 
+ 		//Try to establish an outgoing connection to the server
+-		if(!four_player_sender[x].connected)
++		//TPak2Game: players 2 to 4 only call the port that belongs to their own, or they'd take another player's place
++		if((!four_player_sender[x].connected) && (is_master || (four_player_server[x].host_socket != nullptr)))
+ 		{
+ 			//Open a connection to listen on host's port
+ 			if(net_util::accept_server(four_player_sender[x]))
+diff --git a/src/dmg/gamepad.cpp b/src/dmg/gamepad.cpp
+index 9ea8519..cd8c76b 100644
+--- a/src/dmg/gamepad.cpp
++++ b/src/dmg/gamepad.cpp
+@@ -1116,6 +1116,8 @@ void DMG_GamePad::process_workboy_keys(int pad, bool pressed)
+ /****** Start haptic force-feedback on joypad ******/
+ void DMG_GamePad::start_rumble()
+ {
++	is_rumbling = true;
++
+ 	if((jstick != nullptr) && (rumble != nullptr) && (is_rumbling == false))
+ 	{
+ 		SDL_HapticRumblePlay(rumble, 1, -1);
+@@ -1126,6 +1128,8 @@ void DMG_GamePad::start_rumble()
+ /****** Stop haptic force-feedback on joypad ******/
+ void DMG_GamePad::stop_rumble()
+ {
++	is_rumbling = false;
++
+ 	if((jstick != nullptr) && (rumble != nullptr) && (is_rumbling == true))
+ 	{
+ 		SDL_HapticRumbleStop(rumble);
+diff --git a/src/dmg/sio.cpp b/src/dmg/sio.cpp
+index 6d762c7..348c235 100644
+--- a/src/dmg/sio.cpp
++++ b/src/dmg/sio.cpp
+@@ -1513,6 +1513,8 @@ void DMG_SIO::printer_data_process()
+ 	if(printer.data_length != 0) { printer.strip_count++; }
+ }
+ 
++extern void tpak_print(const u8* dots, u32 height, u8 before, u8 after, u8 exposure);
++
+ /****** Save GB Printer image to a BMP ******/
+ void DMG_SIO::print_image()
+ {
+@@ -1564,86 +1566,19 @@ void DMG_SIO::print_image()
+ 	else { print_color_3 *= diff; }
+ 	print_color_3 = 0xFF000000 | (print_color_3 << 16) | (print_color_3 << 8) | print_color_3;
+ 
+-	//Filename = Date + Ticks
+-	std::string filename = config::ss_path + "GB_PRINT_";
+-	std::string hex_ticks = util::to_hex_str(SDL_GetTicks()).substr(2);
+-
+-	while(hex_ticks.length() < 8) { hex_ticks = "0" + hex_ticks; }
+-	filename += (util::get_long_date(false) + "_" + hex_ticks);
+-
+-	//Create a 160x144 image from the buffer, save as BMP
+-	SDL_Surface *print_screen = SDL_CreateRGBSurface(SDL_SWSURFACE, 160, height, 32, 0, 0, 0, 0);
+-
+-	//Lock source surface
+-	if(SDL_MUSTLOCK(print_screen)){ SDL_LockSurface(print_screen); }
+-	u32* out_pixel_data = (u32*)print_screen->pixels;
++	//TPak2Game: the app makes pictures of the dots. Shades are 0 (white) to 3 (black)
++	std::vector<u8> dots(img_size);
+ 
+ 	for(u32 x = 0; x < img_size; x++)
+ 	{
+-		//Convert pixels to printer palette if necessary
+-		u8 tile_pixel = 0;
+-		
+-		if(printer.scanline_buffer[x] == config::DMG_BG_PAL[0]) { tile_pixel = 0; }
+-		else if(printer.scanline_buffer[x] == config::DMG_BG_PAL[1]) { tile_pixel = 1; }
+-		else if(printer.scanline_buffer[x] == config::DMG_BG_PAL[2]) { tile_pixel = 2; }
+-		else if(printer.scanline_buffer[x] == config::DMG_BG_PAL[3]) { tile_pixel = 3; }
+-
+-		switch(printer.pal[tile_pixel])
+-		{
+-			case 0: 
+-				printer.scanline_buffer[x] = print_color_0;
+-				break;
+-
+-			case 1: 
+-				printer.scanline_buffer[x] = print_color_1;
+-				break;
+-
+-			case 2:
+-				printer.scanline_buffer[x] = print_color_2;
+-				break;
+-
+-			case 3: 
+-				printer.scanline_buffer[x] = print_color_3;
+-				break;
+-		}
+-			
+-		out_pixel_data[x] = printer.scanline_buffer[x];
+-
+-		//Fill full print buffer continuously
+-		printer.full_buffer.push_back(printer.scanline_buffer[x]);
++		for(u8 y = 0; y < 4; y++) { if(printer.scanline_buffer[x] == config::DMG_BG_PAL[y]) { dots[x] = printer.pal[y]; } }
+ 	}
+ 
+-	//Unlock source surface
+-	if(SDL_MUSTLOCK(print_screen)){ SDL_UnlockSurface(print_screen); }
+-
+-	util::save_image(print_screen, filename);
+-	SDL_FreeSurface(print_screen);
+-
++	tpak_print(dots.data(), height, margin_top >> 4, margin_bottom, exposure);
+ 	printer.strip_count = 0;
+ 
+-	//Print full combined strip if detected
+-	if(print_full_pix)
+-	{
+-		height = printer.full_buffer.size() / 160;
+-		SDL_Surface *full_screen = SDL_CreateRGBSurface(SDL_SWSURFACE, 160, height, 32, 0, 0, 0, 0);
+-
+-		if(SDL_MUSTLOCK(full_screen)){ SDL_LockSurface(full_screen); }
+-		u32* full_pixel_data = (u32*)full_screen->pixels;
+-
+-		for(u32 x = 0; x < printer.full_buffer.size(); x++) { full_pixel_data[x] = printer.full_buffer[x]; }
+-		printer.full_buffer.clear();
+-
+-		//Unlock source surface
+-		if(SDL_MUSTLOCK(full_screen)){ SDL_UnlockSurface(full_screen); }
+-
+-		filename = "FULL_" + filename;
+-
+-		util::save_image(full_screen, filename);
+-		SDL_FreeSurface(full_screen);
+-	}
+-
+ 	//OSD
+-	set_osd_msg("SAVED GB PRINTER IMG");
++	set_osd_msg("PRINTED");
+ }
+ 
+ /****** Processes Bardigun barcode data sent to the Game Boy ******/

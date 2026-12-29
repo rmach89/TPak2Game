@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """TPak2Game: the window. Works with a gamepad, keyboard or mouse."""
 import contextlib
+import ctypes
 import math
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -18,7 +20,9 @@ import pygame  # noqa: E402
 import pygame.gfxdraw  # noqa: E402
 
 import camera  # noqa: E402
+import gbplay  # noqa: E402
 import guide  # noqa: E402
+import helping  # noqa: E402
 import pokesave  # noqa: E402
 import realpak  # noqa: E402
 import report  # noqa: E402
@@ -71,6 +75,7 @@ class App:
         self.photo = None       # the Camera photo that's showing, ready to draw
         self.pak_games = []     # the N64 games that use a Memory Pak
         self.pages = []         # screens on top of the others, last one showing: {"title", "note", "items": [(label, line, fn)], "sel", "top", "side"}
+        self.game_on = None     # {"session", "since", "surface", "paper", "menu"}: a Game Boy game with an accessory
         self.naming = None      # {"title", "ask", "empty", "text", "key", "max", "done", "back"}: the on-screen keyboard for a name
         self.state = tpak.load_state()
         self.region, self.extras = self.state.get("region"), bool(self.state.get("japan_extras"))
@@ -548,6 +553,23 @@ class App:
         elif a == "back":
             p["step"] = "write"
 
+    def toggle_test(self):
+        """The tick box: a test of something that nobody has confirmed, instead of a problem."""
+        test = not self.report["test"]
+        self.report.update(test=test, items=report.UNTESTED if test else report.PROBLEMS, sel=0, top=0, worked=None)
+
+    def write_report(self):
+        p = self.report
+        p["worked"] = None
+        if not p["test"]:
+            p["step"] = "write"
+            return
+
+        def went(worked):
+            p.update(worked=worked, step="write")
+        self.dialog = {"title": p["items"][p["sel"]][0], "sel": 0, "options": [("It works", lambda: went(True)), ("Not right", lambda: went(False)), ("Cancel", None)],
+                       "text": "How did it go? Both answers help: once someone confirms that it works, it comes off the untested list."}
+
     def check_report(self):
         """Show all that will be sent, before anything is."""
         p, got = self.report, {}
@@ -555,7 +577,7 @@ class App:
         def done():
             details = report.hide_private(p["text"].strip(), report.private_values())
             p.update(step="check", found=got["found"], at=0, fits=1, wrapped=None,
-                     whole=report.preview(p["items"][p["sel"]][0], details, got["found"]))
+                     whole=report.preview(report.title(p["items"][p["sel"]][0], p["worked"]), details, got["found"]))
             p["lines"] = p["whole"].splitlines()
         self.job(lambda: got.update(found=report.collect()), done, "Collecting the logs...")
 
@@ -566,14 +588,19 @@ class App:
             self.report = None
             number, _ = got["issue"]
             self.tell("Thank you", f"Your report is number {number}. Follow it, or add to it, at {report.ISSUES}/{number}")
-        self.job(lambda: got.update(issue=report.send(p["items"][p["sel"]][0], p["text"].strip(), p["found"])), done, "Sending...")
+        self.job(lambda: got.update(issue=report.send(report.title(p["items"][p["sel"]][0], p["worked"]), p["text"].strip(), p["found"])), done, "Sending...")
 
     def draw_report(self):
         p = self.report
-        self.logo("Report a Problem", 22, 10, 38 if self.W > 800 else 32)
+        self.logo("Report a Test" if p["test"] else "Report a Problem", 22, 10, 38 if self.W > 800 else 32)
         name = p["items"][p["sel"]][0]
         if p["step"] == "pick":
-            self.text("What's wrong? You see everything before it's sent.", 28, 62, 15, INK, w=self.W - 56)
+            self.text("What did you test? You see everything before it's sent." if p["test"] else "What's wrong? You see everything before it's sent.", 28, 62, 15, INK, w=self.W - 56)
+            self.plate(PLATE if p["test"] else PANEL, 24, 90, self.W - 48, 42, 14, edge=YELLOW if p["test"] else None, border=3)
+            self.tick(38, 101, p["test"])
+            self.text("I'm testing something nobody has confirmed yet", 68, 102, 15, INK, True, w=self.W - 190)
+            self.keycap("SELECT", self.W - 104, 111)
+            self.buttons.append((self.box(24, 90, self.W - 48, 42), self.toggle_test))
 
             def row(item, x, y, w):
                 self.text(item[0], x, y + 7, 17, INK, True, w=w)
@@ -583,10 +610,10 @@ class App:
                 if i == p["sel"]:
                     self.act("ok")
                 p["sel"] = i
-            p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 92, self.W - 64, self.H - 150, row, click)
-            self.hints([("e", "Enter", "Next", "ok"), ("s", "Esc", "Back", "back")])
+            p["top"] = self.rows(p["items"], p["sel"], p["top"], 24, 140, self.W - 64, self.H - 198, row, click)
+            self.hints([("e", "Enter", "Next", "ok"), ("SELECT", "J", "Untick" if p["test"] else "I'm testing", "japan"), ("s", "Esc", "Back", "back")])
         elif p["step"] == "write":
-            self.draw_writer(f"{name}. What happened, and in which game?", "You can leave this empty.")
+            self.draw_writer(f"{name}. {'Which game, and what did you try?' if p['worked'] else 'What happened, and in which game?'}", "You can leave this empty.")
         else:
             self.para("This becomes public on GitHub, where anyone can read it. Logins and addresses are hidden, but names in your "
                       "game files aren't.", 28, 58, self.W - 56, 14, ORANGE)
@@ -627,7 +654,7 @@ class App:
         self.buttons.append((rc, lambda: self.press_key(row, col)))
 
     def open_report(self):
-        self.report = {"step": "pick", "items": report.PROBLEMS, "sel": 0, "top": 0, "text": "", "key": [1, 0], "max": report.MAX_DETAILS,
+        self.report = {"step": "pick", "items": report.PROBLEMS, "test": False, "worked": None, "sel": 0, "top": 0, "text": "", "key": [1, 0], "max": report.MAX_DETAILS,
                        "done": self.check_report, "back": lambda: self.report.update(step="pick")}
 
     # ------------------------------------------------------------- tools: saves, copies, lineups and the Pokedex
@@ -660,12 +687,15 @@ class App:
         if g and not g["archive"] and tpak.several_players(g["path"]):
             items.append(("Lineups", f"Remember who has which cartridge in {g['name']}", lambda: self.open_lineups(g)))
         items.append(("Accessories", "Memory Paks, real N64 controllers, the Game Boy Camera and more", self.open_accessories))
-        items.append(("Report a problem", "Tell the developer what went wrong. R1 or B opens it too", lambda: leave(self.open_report)))
+        items.append(("Cartridge pictures", "On: they go in the game list too" if self.state.get("menu_pictures") else "Put them in the game list too", self.ask_menu_pictures))
+        items.append(("Help", "How to do things, step by step", self.open_help))
+        items.append(("Report a problem", "Something went wrong, or you tested something. R1 or B opens it too", lambda: leave(self.open_report)))
         self.open_page("Tools", "", items)
 
     def open_accessories(self):
-        """The N64's add-ons. Those for one game only show up when it's here."""
-        items = [("Memory Paks", "Move N64 saves between Memory Paks and games", self.open_paks),
+        """Everything that plugs in. Those for one game only show up when it's here."""
+        items = [("Game Boy accessories", "The Printer, a webcam for the Camera, infrared, 4 players and more", self.open_gadgets),
+                 ("Memory Paks", "Move N64 saves between Memory Paks and games", self.open_paks),
                  ("Camera photos", "Turn Game Boy Camera photos into pictures", self.open_camera),
                  ("Real controllers", "Check the raphnet adapter, use N64 controllers directly, and lag", self.open_adapter)]
         voice, bio = tpak.voice_game(), tpak.bio_game()
@@ -678,6 +708,247 @@ class App:
         if tpak.dd_disks():
             items.append(("64DD disks", "Put a disk with a cartridge that takes one, such as F-Zero X", self.open_disks))
         self.open_page("Accessories", "", items)
+
+    def open_help(self):
+        """Short steps for everything the app does."""
+        def side(p, x, y, w, h):
+            self.plate(PANEL, x, y, w, h, 20)
+            steps = helping.TOPICS[p["sel"]][2]
+            size = next((n for n in (16, 15, 14, 13, 12) if sum(len(self.wrap(t, n, w - 76)) * n * 1.45 + 9 for t in steps) < h - 26), 11)
+            ty = y + 16
+            for n, step in enumerate(steps, 1):
+                last = n == len(steps) and step.startswith("Tip:")
+                if not last:
+                    self.plate(BLUE, x + 16, ty - 1, 26, 24, 12, border=2)
+                    self.text(str(n), x + 29, ty + 1, 13, INK, True, align="center", shadow=False)
+                ty = self.para(step, x + 54, ty, w - 76, size, YELLOW if last else INK) + 9
+        self.open_page("Help", "Pick what you want to do", [(name, line, lambda: None) for name, line, _ in helping.TOPICS], side)
+
+    # ---- Game Boy accessories: see gbplay.py
+    def open_gadgets(self):
+        if not gbplay.loads():
+            self.tell("Not on this device", "The Game Boy that knows these accessories needs a PC (x86_64).")
+            return
+
+        def line(key):
+            mine = [x["name"] for x in self.gb if gbplay.fits(key, x)]
+            return lambda: gbplay.ACCESSORIES[key]["line"] + (f". You have {mine[0]}" + (f" and {len(mine) - 1} more" if len(mine) > 1 else "") if mine else "")
+        have = [k for k in gbplay.ACCESSORIES if any(gbplay.fits(k, x) for x in self.gb)]
+        order = have + [k for k in gbplay.ACCESSORIES if k not in have]
+        self.open_page("Game Boy Accessories", "Pick one, then a game. It uses the game's normal save", [
+            (gbplay.ACCESSORIES[k]["name"], line(k), lambda k=k: self.pick_gadget(k)) for k in order])
+
+    def gadget_games(self, title, note, games, pick):
+        self.open_page(title, note, [(x["name"], lambda x=x: tpak.save_line(x["path"], x["system"]) or "Game Boy" + (" Color" if x["system"] == "gbc" else ""),
+                                      lambda x=x: pick(x)) for x in games])
+
+    def pick_gadget(self, key, everything=False):
+        """Which game to play with it."""
+        what, known = gbplay.ACCESSORIES[key], [x for x in self.gb if gbplay.fits(key, x)]
+        games = self.gb if everything else known
+        if not self.gb:
+            self.tell("No Game Boy games", "Add your Game Boy games to the roms/gb and roms/gbc folders first.")
+        elif not games:
+            self.dialog = {"title": what["name"], "sel": 1, "options": [("Pick from all", lambda: self.pick_gadget(key, True)), ("Close", None)],
+                           "text": "You don't seem to have a game for this. If you do, and it has another name, pick it from all your games."}
+        else:
+            self.gadget_games(what["name"], what["line"], games, lambda x: self.set_gadget(key, x))
+            if not everything:
+                self.pages[-1]["items"].append(("My game isn't listed", "Pick from all your Game Boy games", lambda: self.pick_gadget(key, True)))
+
+    def set_gadget(self, key, x):
+        """Whatever else an accessory needs to know, and then the game."""
+        what, first = gbplay.ACCESSORIES[key], (x["path"], x["system"])
+        play = lambda **more: self.start_gadget(key, more.pop("games", [first]), **more)
+        if what.get("players") == (2, 2):
+            others = [y for y in self.gb if y["path"] != x["path"] and (gbplay.fits(key, y) or y["key"][:12] == x["key"][:12])]
+            if others:
+                self.gadget_games("Player 2's Game", f"With {x['name']}", others, lambda y: play(games=[first, (y["path"], y["system"])]))
+            else:
+                self.tell("One more game", "Player 2 needs a game with infrared too, with a save of its own. A copy of the same game works: make one with New copy, under Game Boy saves.")
+        elif what.get("players"):
+            self.open_page("How Many Players?", x["name"], [(f"{n} players", "Everyone needs a controller. Only player 1's progress is saved",
+                           lambda n=n: play(games=[first] + [(x["path"], None)] * (n - 1))) for n in range(2, what["players"][1] + 1)])
+        elif key == "camera":
+            self.pick_view(lambda **more: play(**more))
+        elif key == "sonar":
+            self.pick_picture("What the Sonar Sees", (160, 96), lambda dots: play(picture=dots))
+        else:
+            self.pick_extra(key, x, lambda **more: play(**more))
+
+    def pick_extra(self, key, x, then):
+        """A gift, a character or a card. Straight on when there's nothing to choose."""
+        what = gbplay.ACCESSORIES[key]
+        if what.get("barcode"):
+            def typed(text):
+                try:
+                    then(number=gbplay.full_number(text))
+                except tpak.PakError as e:
+                    self.tell("That's not a barcode", str(e))
+            cards = gbplay.cards_for(key, x)
+            self.open_page("Which Card?", "The numbers under the bars", [
+                ("Type a number", "13 numbers. Products from your kitchen work too" if key == "bardigun" else "The 13 numbers of a card",
+                 lambda: self.ask_name("Barcode", "The 13 numbers under the bars", "4901234567894", typed))] + [
+                (name, number, lambda n=number: then(number=n)) for name, number in cards])
+        elif key in gbplay.CHOICES:
+            title = {"pikachu": "Which Gift?", "sakura": "How Many Points?", "full": "Which Character?"}[key]
+            self.open_page(title, "You can pick another one while you play", [
+                (name, "", lambda n=n: then(item=n)) for n, name in enumerate(gbplay.CHOICES[key])])
+        else:
+            then()
+
+    def pick_view(self, then):
+        """What the Game Boy Camera sees."""
+        self.open_page("What the Camera Sees", "You can change this while you play", [
+            (name, "Webcam", lambda d=device: then(webcam=d)) for device, name in gbplay.webcams()] + [
+            ("One of your pictures", "From your Screenshots folder", lambda: self.pick_picture("Pick a Picture", (128, 112), lambda dots: then(picture=dots)))])
+
+    def pick_picture(self, title, size, then):
+        files = sorted((f for f in tpak.PHOTOS.rglob("*") if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp")), key=lambda f: -f.stat().st_mtime)[:300] if tpak.PHOTOS.is_dir() else []
+        if not files:
+            self.tell("No pictures", "Put a picture in the screenshots folder first, as a .png or .jpg file.")
+            return
+
+        def use(f):
+            try:
+                then(self.grey(pygame.image.load(str(f)), size))
+            except (pygame.error, OSError) as e:
+                tpak.log(f"picture {f}: {e}")
+                self.tell("Can't read this picture", f"{f.name} couldn't be opened. Try another one.")
+
+        def side(p, x, y, w, h):
+            f = files[min(p["sel"], len(files) - 1)]
+            if p.get("shown") != (f, self.s):
+                p["shown"] = (f, self.s)
+                try:
+                    img = pygame.image.load(str(f))
+                    k = min(w * self.s / img.get_width(), h * self.s / img.get_height())
+                    p["img"] = pygame.transform.scale(img, (max(1, round(img.get_width() * k)), max(1, round(img.get_height() * k))))
+                except (pygame.error, OSError):
+                    p["img"] = None
+            if p["img"]:
+                self.screen.blit(p["img"], (round(x * self.s + (w * self.s - p["img"].get_width()) / 2), round(y * self.s)))
+        self.open_page(title, "", [(f.stem, f.parent.name if f.parent != tpak.PHOTOS else "Screenshots", lambda f=f: use(f)) for f in files], side)
+
+    @staticmethod
+    def grey(img, size):
+        """The middle of a picture, as one byte of grey per dot."""
+        w, h = img.get_size()
+        k = min(w / size[0], h / size[1])
+        cw, ch = max(1, round(size[0] * k)), max(1, round(size[1] * k))
+        cut = pygame.Surface((cw, ch), 0, 32)
+        cut.blit(img, (-(w - cw) // 2, -(h - ch) // 2))
+        data = pygame.image.tostring(pygame.transform.smoothscale(cut, size), "RGB")
+        return bytes((data[i] * 77 + data[i + 1] * 151 + data[i + 2] * 28) >> 8 for i in range(0, len(data), 3))
+
+    def start_gadget(self, key, games, **more):
+        got = {}
+
+        def done():
+            self.game_on = {"session": got["session"], "key": key, "since": time.time(), "surface": [None] * len(games), "paper": [], "saved": 0, "shake": 0, "looked": 0,
+                            "game": next((x for x in self.gb if x["path"] == games[0][0]), None)}
+        self.job(lambda: got.update(session=gbplay.Session(key, games, **more)), done, "Starting the game...")
+
+    def game_menu(self):
+        """Over the game. It waits, unless other Game Boys are linked to it."""
+        g = self.game_on
+        g["session"].wait(True)
+        g["menu"] = len(self.pages)
+
+        def another():
+            def then(**new):
+                del self.pages[g["menu"]:]
+                g["session"].swap(**{k: v for k, v in new.items() if k in ("item", "number", "picture")})
+            if g["key"] == "camera":
+                self.pick_picture("Pick a Picture", (128, 112), lambda dots: then(picture=dots))
+            else:
+                self.pick_extra(g["key"], g["game"] or {"key": ""}, then)
+        options = [("Keep playing", None), ("Quit", self.end_game)]
+        if g["key"] in ("pikachu", "sakura", "full", "camera", "bardigun", "barcodeboy"):
+            options.insert(1, ({"camera": "Picture", "bardigun": "Next card", "barcodeboy": "Next card"}.get(g["key"], "Another"), another))
+        self.dialog = {"title": gbplay.ACCESSORIES[g["key"]]["name"], "sel": 0, "options": options,
+                       "text": gbplay.ACCESSORIES[g["key"]]["how"] + " Save inside the game before you quit."}
+
+    def end_game(self):
+        g, self.game_on = self.game_on, None
+        got = {}
+
+        def done():
+            self.refresh()
+            n = len(g["session"].pictures)
+            if got["wrong"]:
+                self.tell("The game stopped", got["wrong"])
+            elif n:
+                self.say(f"{n} printout{'' if n == 1 else 's'} in your Screenshots")
+        self.job(lambda: got.update(wrong=g["session"].stop()), done, "Saving...")
+
+    def playing(self):
+        """Whether the game has the screen and the buttons, and not a menu."""
+        return bool(self.game_on) and not self.dialog and not self.busy and not self.naming and len(self.pages) <= self.game_on.get("menu", len(self.pages))
+
+    def play_frame(self, held):
+        """Pass the buttons on and show the newest pictures. held: [(buttons, x, y, x2, y2, left shoulder, right shoulder)] for each player."""
+        g = self.game_on
+        session, now = g["session"], time.time()
+        if g.pop("menu", None) is not None:
+            session.wait(False)
+        for n, boy in enumerate(session.boys):
+            boy["s"].buttons, x, y, x2, y2, l1, r1 = held[n] if n < len(held) else (0, 0, 0, 0, 0, 0, 0)
+            boy["s"].tilt_x, boy["s"].tilt_y = round(x * 1000), round(y * 1000)
+            boy["s"].move = (x2 < -.5) | (x2 > .5) << 1 | (y2 < -.5) << 2 | (y2 > .5) << 3 | bool(r1) << 4 | bool(l1) << 5
+        if now - g["looked"] > .2:
+            g["looked"] = now
+            if not session.tick():
+                self.end_game()
+                return
+            for path, dots in session.pictures[g["saved"]:]:
+                sheet = pygame.image.frombuffer(b"".join(bytes(gbplay.PAPER[v & 3]) for v in dots), (160, len(dots) // 160), "RGB").copy()
+                g["paper"].append((now, sheet))
+                g["saved"] += 1
+        self.draw_game(now)
+        pygame.display.flip()
+
+    def draw_game(self, now):
+        g, (W, H) = self.game_on, self.screen.get_size()
+        session = g["session"]
+        self.screen.blit(self.backdrop, (0, 0))
+        n = len(session.boys)
+        cols, rows = (1, 1) if n == 1 else (2, 1) if n == 2 and W > H else (2, 2) if n > 2 else (1, 2)
+        for i, boy in enumerate(session.boys):
+            s = boy["s"]
+            w, h = s.width or 160, s.height or 144
+            if not g["surface"][i] or g["surface"][i].get_size() != (w, h):
+                g["surface"][i] = pygame.Surface((w, h), 0, 32, (0xFF0000, 0xFF00, 0xFF, 0))
+            if s.frame:
+                g["surface"][i].get_buffer().write(ctypes.string_at(s.pixels, w * h * 4))
+            room = (W / cols - 16 * self.s * (cols > 1), H / rows - 16 * self.s * (rows > 1))
+            k = min(room[0] / w, room[1] / h)
+            k = int(k) if k >= 4 else k                         # whole dots when the screen is big enough
+            size = (round(w * k), round(h * k))
+            at = (round((i % cols + .5) * W / cols - size[0] / 2), round((i // cols + .5) * H / rows - size[1] / 2))
+            pygame.draw.rect(self.screen, EDGE, (at[0] - 3, at[1] - 3, size[0] + 6, size[1] + 6))
+            self.screen.blit(pygame.transform.scale(g["surface"][i], size), at)
+            if n > 1:
+                self.text(f"P{i + 1}", at[0] / self.s + 8, at[1] / self.s + 4, 13, YELLOW, True)
+        g["paper"] = [p for p in g["paper"] if now - p[0] < 9]
+        if g["paper"]:                                          # the printout comes up at the side, as from the printer
+            since, sheet = g["paper"][-1]
+            wide = max(round(W * .17), 100)
+            tall = round(sheet.get_height() * wide / sheet.get_width())
+            paper = pygame.transform.smoothscale(sheet, (wide, tall))
+            out = min(1, (now - since) / 2.5) * min(tall + 16 * self.s, H * .8)
+            top = H - out
+            pygame.draw.rect(self.screen, EDGE, (W - wide - 22 * self.s, top - 7 * self.s, wide + 14 * self.s, H))
+            pygame.draw.rect(self.screen, gbplay.PAPER[0], (W - wide - 20 * self.s, top - 5 * self.s, wide + 10 * self.s, H))
+            self.screen.blit(paper, (W - wide - 15 * self.s, top))
+        if session.boys[0]["s"].camera == 3 and now - g["since"] < 20:
+            self.plate(PANEL, 16, 16, self.W - 32, 44, 14, edge=ORANGE)
+            self.text("This webcam can't be used. Select + Start, then Picture, lets you pick one instead.", 32, 28, 14, INK, w=self.W - 64)
+        if now - g["since"] < 7:
+            self.plate((58, 56, 82), 16, self.H - 76, self.W - 32, 66, 14)
+            what = gbplay.ACCESSORIES[g["key"]]
+            self.text(what["how"], 32, self.H - 69, 14, INK, w=self.W - 64)
+            self.text(("L1 or R1 (Tab) is the accessory button.  " if "accessory button" in what["how"] else "") + "Select + Start (Esc) is the menu.", 32, self.H - 43, 14, YELLOW, w=self.W - 64)
 
     # ---- the link cable
     def open_link(self):
@@ -1500,22 +1771,59 @@ class App:
                     "game's file name and fingerprint. Pictures go in this app's own folder; your game lists aren't changed. "
                     "You can do this later from the guide."}
 
+    def all_games(self):
+        return [g["path"] for g in self.library] + [x["path"] for x in self.gb]
+
+    def ask_menu_pictures(self):
+        """Whether the app's cartridge pictures also go in the menu's own game list."""
+        on = bool(self.state.get("menu_pictures"))
+
+        def change():
+            got = {}
+
+            def work():
+                if not on:
+                    got["count"] = tpak.pictures_to_menu(self.all_games())
+                tpak.set_options(menu_pictures=not on)
+
+            def done():
+                self.refresh()
+                if on:
+                    self.say("No more pictures are added")
+                else:
+                    n = got["count"]
+                    self.tell("Cartridge pictures", f"The game list got {n} picture{'' if n == 1 else 's'}. Pictures you get later are added by themselves. "
+                              "Whether you see them depends on your theme.")
+            self.job(work, done, "Adding them to the game list..." if not on else "One moment...")
+        self.dialog = {"title": "Cartridge pictures", "sel": 0, "options": [("Turn off" if on else "Turn on", change), ("Cancel", None)],
+                       "text": "The pictures that are in your game list already stay there." if on else
+                               f"Puts the cartridge pictures that this app got in {tpak.OS}'s own game list (gamelist.xml), so that themes and other apps can use them. "
+                               "Only games without a cartridge picture get one, and nothing else in the list changes."}
+
     def get_pictures(self):
         todo = tpak.missing_pictures(self.library, self.gb, self.art)
         self.cancel = threading.Event()
-        count = [0]
+        count, missing = [0], []
 
         def work():
             for i, (path, region) in enumerate(todo):
                 if self.cancel.is_set():
                     break
                 self.busy, self.dirty = f"Getting picture {i + 1} of {len(todo)}...", True
-                count[0] += tpak.fetch_picture(path, region)
+                got = tpak.fetch_picture(path, region)
+                count[0] += got
+                if not got:
+                    missing.append(tpak.nice(path))
+            if self.state.get("menu_pictures"):
+                self.busy, self.dirty = "Adding them to the game list...", True
+                tpak.pictures_to_menu(self.all_games(), self.cancel.is_set)
 
         def done():
             self.cancel = None
-            left = len(todo) - count[0]
-            self.say(f"Got {count[0]} picture{'' if count[0] == 1 else 's'}" + (f", {left} not found" if left else ""))
+            self.say(f"Got {count[0]} picture{'' if count[0] == 1 else 's'}" + (f", {len(missing)} not found" if missing else ""))
+            if missing:
+                tpak.log("no cartridge picture on ScreenScraper: " + ", ".join(missing))
+                self.open_page("Not on ScreenScraper", f"Got {count[0]}. These have no cartridge picture there", [(name, "The app draws a plain cartridge", lambda: None) for name in missing])
 
         self.job(work, done, "Getting pictures...")
 
@@ -1590,7 +1898,9 @@ class App:
                 self.real = None
         elif self.report:
             if a == "ok":
-                self.report["step"] = "write"
+                self.write_report()
+            elif a == "japan":
+                self.toggle_test()
             elif a == "back":
                 self.report = None
         elif a in ("left", "right"):
@@ -2044,6 +2354,8 @@ class App:
         if self.naming:
             self.logo(self.naming["title"], 22, 10, 38 if self.W > 800 else 32)
             self.draw_writer(self.naming["ask"], self.naming["empty"])
+        elif self.game_on and len(self.pages) <= self.game_on.get("menu", len(self.pages)):
+            self.draw_game(time.time())
         elif self.pages:
             self.draw_page()
         elif self.mover:
@@ -2501,6 +2813,25 @@ class Pads:
         self.next = time.time() + .4
         return action
 
+    def hold(self):
+        """What every pad is doing right now, in the order they were plugged in: [(actions, [x, y, x2, y2], pad)]"""
+        found = []
+        for number, (pad, mapped) in self.open.items():
+            own, actions, axes = self.maps.get(number), set(), [0, 0, 0, 0]
+            with contextlib.suppress(pygame.error):
+                if mapped:
+                    actions = {a for n, a in self.BUTTONS.items() if pad.get_button(n)}
+                    axes = [pad.get_axis(n) / 32768 for n in range(4)]
+                else:
+                    buttons = {n: a for (kind, n), a in own.items() if kind == "button"} if own else self.PLAIN
+                    actions = {a for n, a in buttons.items() if 0 <= n < pad.get_numbuttons() and pad.get_button(n)}
+                    if pad.get_numhats():
+                        x, y = pad.get_hat(0)
+                        actions |= {a for a, on in (("up", y > 0), ("down", y < 0), ("left", x < 0), ("right", x > 0)) if on}
+                    axes[:2] = [pad.get_axis(n) if n < pad.get_numaxes() else 0 for n in range(2)]
+            found.append((actions, axes, pad))
+        return found
+
     def repeat(self):
         if self.held and time.time() >= self.next:
             self.next = time.time() + .09
@@ -2514,6 +2845,54 @@ KEYS = {
     pygame.K_SPACE: "ok", pygame.K_ESCAPE: "back", pygame.K_BACKSPACE: "back", pygame.K_DELETE: "eject",
     pygame.K_a: "alt", pygame.K_r: "restart", pygame.K_g: "guide", pygame.K_p: "eject", pygame.K_j: "japan", pygame.K_m: "move", pygame.K_b: "report",
 }
+
+
+GAME_KEYS = {pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left", pygame.K_RIGHT: "right", pygame.K_x: "ok", pygame.K_z: "back",
+             pygame.K_RETURN: "guide", pygame.K_KP_ENTER: "guide", pygame.K_RSHIFT: "japan", pygame.K_BACKSPACE: "japan", pygame.K_TAB: "l1"}
+GAME_BUTTONS = {"ok": gbplay.A, "back": gbplay.B, "japan": gbplay.SELECT, "guide": gbplay.START, "right": gbplay.RIGHT, "left": gbplay.LEFT, "up": gbplay.UP, "down": gbplay.DOWN}
+DANCE = {"ok": "right", "back": "down", "alt": "left", "eject": "up"}           # the four round buttons are arrows too
+
+
+def play(app, pads, events):
+    """One frame of a Game Boy game with an accessory: the controllers and the keyboard to it, its picture to the screen."""
+    g = app.game_on
+    key, session = g["key"], g["session"]
+    for e in events:
+        if e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE:
+            app.game_menu()
+            return
+        if key == "workboy" and e.type in (pygame.KEYDOWN, pygame.KEYUP):
+            s = session.boys[0]["s"]
+            s.keys[s.keys_in % 32] = e.key & 0x7FFFFFFF | (0x80000000 if e.type == pygame.KEYUP else 0)
+            s.keys_in += 1
+    players = pads.hold() if pads else []
+    if key != "workboy":
+        pressed = pygame.key.get_pressed()
+        keys = {a for k, a in GAME_KEYS.items() if pressed[k]}
+        players = [(players[0][0] | keys, *players[0][1:]), *players[1:]] if players else [(keys, [0, 0, 0, 0], None)]
+    held, now = [], time.time()
+    before, g["before"] = g.get("before", [set()] * 4), [p[0] for p in players]
+    if not g.get("ready"):                                     # the button that started the game isn't for the game
+        g["ready"] = not any(p[0] for p in players)
+        players = [(set(), [0, 0, 0, 0], p[2]) for p in players]
+    for n, (actions, (x, y, x2, y2), pad) in enumerate(players[:len(session.boys)]):
+        if {"japan", "guide"} <= actions:
+            app.game_menu()
+            return
+        if actions & {"l1", "r1"} and not (n < len(before) and before[n] & {"l1", "r1"}):
+            session.boys[n]["s"].use += 1
+        if key == "tilt" and not pad:                          # without a stick, the arrow keys tilt it
+            x, y = ("right" in actions) - ("left" in actions), ("down" in actions) - ("up" in actions)
+        elif key != "tilt":
+            actions = actions | {a for a, on in (("left", x < -.5), ("right", x > .5), ("up", y < -.5), ("down", y > .5)) if on}
+        if key == "pad":
+            actions = {DANCE.get(a, a) for a in actions}
+        held.append((sum({GAME_BUTTONS[a] for a in actions if a in GAME_BUTTONS}), x, y, x2, y2, "l1" in actions, "r1" in actions))
+        if session.boys[n]["s"].rumble and pad and now - g["shake"] > .1:
+            g["shake"] = now
+            with contextlib.suppress(pygame.error, AttributeError):
+                pad.rumble(.7, .7, 160)
+    app.play_frame(held)
 
 
 def main():
@@ -2534,8 +2913,22 @@ def main():
         tpak.log(f"no gamepad support: {e}")
         pads = None
     app, clock = App(screen), pygame.time.Clock()
+    signal.signal(signal.SIGTERM, lambda *_: setattr(app, "running", False))      # so that a game's save is kept
     while app.running:
-        for e in pygame.event.get():
+        events = pygame.event.get()
+        if app.playing():
+            for e in events:
+                if e.type == pygame.QUIT:
+                    app.running = False
+                elif pads and e.type in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED):
+                    pads.handle(e)
+            play(app, pads, events)
+            app.dirty = True
+            clock.tick(60)
+            continue
+        if app.game_on:
+            app.game_on["session"].tick()
+        for e in events:
             if e.type == pygame.QUIT:
                 app.running = False
             elif e.type == pygame.KEYDOWN and app.writing() and not app.dialog and not app.busy \
@@ -2566,6 +2959,8 @@ def main():
         clock.tick(30)
     if app.cancel:
         app.cancel.set()
+    if app.game_on:
+        app.game_on["session"].stop()
     if app.worker and app.worker.is_alive():                   # closed from outside: let a save finish first
         app.busy = "Finishing..."
         app.draw()

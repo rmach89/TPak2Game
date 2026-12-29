@@ -342,6 +342,7 @@ def gb_header(path):
     return {
         "title": data[0x134:0x143].split(b"\0")[0].decode("ascii", "replace"),
         "ram": ram if cart in BATTERY_TYPES else 0,
+        "kind": cart,
         "japan": data[0x14A] == 0,
         "color": data[0x143] in (0x80, 0xC0),
         "color_only": data[0x143] == 0xC0,
@@ -509,6 +510,49 @@ def missing_pictures(n64, gb, art):
             tags = [r for r in REGIONS if r in x["tags"]]
             games.append((x["path"], "Japan" if x["japan"] else tags[0] if tags else "USA"))
     return [(path, region) for path, region in games if not find_art(art, path)]
+
+
+MENU = os.environ.get("TPAK_MENU", "http://127.0.0.1:1234")
+
+
+def show_in_menu(rom):
+    """Give the menu the app's cartridge picture for a game that has none there. The menu keeps the picture with its others and
+    writes gamelist.xml itself, so this never touches that file. True when it took one; an OSError when the menu can't be reached."""
+    rom = Path(rom)
+    system = next(s for s in SS_SYSTEMS if ROMS / s in rom.parents)
+    picture = next((PICTURES / system / (rom.stem + e) for e in (".png", ".jpg", ".jpeg") if (PICTURES / system / (rom.stem + e)).is_file()), None)
+    if not picture:
+        return False
+    game = f"{MENU}/systems/{system}/games/{hashlib.md5(os.fsencode(str(rom))).hexdigest()}"
+    try:
+        with urllib.request.urlopen(game, timeout=10) as reply:
+            if json.load(reply).get("cartridge"):              # the player's own stays
+                return False
+        kind = "image/png" if picture.suffix == ".png" else "image/jpeg"
+        urllib.request.urlopen(urllib.request.Request(f"{game}/media/cartridge", picture.read_bytes(), {"Content-Type": kind}), timeout=20).close()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:                                      # not in the menu's list
+            return False
+        raise
+    except ValueError:
+        return False
+    return True
+
+
+def pictures_to_menu(games, stopped=lambda: False):
+    """Do that for all of these games. Returns how many the menu took."""
+    count = 0
+    try:
+        for path in games:
+            if stopped():
+                break
+            count += show_in_menu(path)
+    except OSError as e:
+        log(f"pictures to the menu: {e!r}")
+        raise PakError("The game menu didn't answer, so the pictures aren't in its list yet. Try again after restarting it.") from None
+    if count:
+        log(f"{count} cartridge pictures given to the menu")
+    return count
 
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
