@@ -130,6 +130,10 @@ because RetroArch's version has room for only one. With one cartridge nothing ch
 
 ### GB Tower
 
+![Pokémon Yellow playing inside Pokémon Stadium's GB Tower](images/gb-tower.gif)
+
+*Pokémon Yellow inside Pokémon Stadium, on a real machine.*
+
 **GB Tower works in Pokémon Stadium**: play your Game Boy game inside Stadium, with the same save. On a PC (x86_64), both Pokémon
 Stadiums open in a newer Mupen64Plus that comes with this app, because the ones in Batocera can't run GB Tower yet. One player,
 four players and GB Tower all use it. Batocera's own emulators aren't changed, and other N64 games don't use it.
