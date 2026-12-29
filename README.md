@@ -12,6 +12,9 @@ straight back.
 > the menu option and updates worked. The rest is covered by automated tests. Copy your `saves` folder somewhere safe before
 > you start.
 
+> **Use your own games.** TPak2Game is for hardware and games that you own. We don't condone piracy. The app comes with no games, doesn't
+> download any, and doesn't link to any. Please don't ask for them here.
+
 ## Install
 
 Needs Batocera 42 or later, or [HippOS](#hippos).
