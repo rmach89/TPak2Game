@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """TPak2Game: the window. Works with a gamepad, keyboard or mouse."""
+import contextlib
 import math
 import os
 import random
@@ -16,6 +17,7 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame  # noqa: E402
 import pygame.gfxdraw  # noqa: E402
 
+import camera  # noqa: E402
 import guide  # noqa: E402
 import pokesave  # noqa: E402
 import realpak  # noqa: E402
@@ -66,6 +68,7 @@ class App:
         self.mover = None       # {"games", "sides": [{"game", "place", "sel", "top"}] * 2, "side"}
         self.real = None        # {"game", "info" or "problem", "items": [(label, line, fn)], "sel", "top"}
         self.report = None      # {"step": "pick", "write" or "check", "items", "sel", "top", "text", "key", "found", "lines", "at"}
+        self.photo = None       # the Camera photo that's showing, ready to draw
         self.pak_games = []     # the N64 games that use a Memory Pak
         self.pages = []         # screens on top of the others, last one showing: {"title", "note", "items": [(label, line, fn)], "sel", "top", "side"}
         self.naming = None      # {"title", "ask", "empty", "text", "key", "max", "done", "back"}: the on-screen keyboard for a name
@@ -303,7 +306,7 @@ class App:
     def open_real(self, g):
         self.picker = None
         self.real = {"game": g, "items": [], "sel": 0, "top": 0, "info": None, "problem": None}
-        self.look()
+        self.with_controller("Transfer Pak", self.look)
 
     def look(self, then=None):
         """Find the adapter, the pak and the cartridge, and offer what can be done with them."""
@@ -343,7 +346,7 @@ class App:
                 items.append(("Play live: off", "Use the real cartridge's save every time", self.toggle_live))
         if self.live():
             items.append(("Play live: on", "Used every time it's connected", self.toggle_live))
-        items.append(("Look again", "After plugging something in or swapping", self.look))
+        items.append(("Look again", "After plugging something in or swapping", lambda: self.with_controller("Transfer Pak", self.look)))
         real["items"], real["sel"] = items, min(real["sel"], len(items) - 1)
 
     def with_cart(self, busy, fn, done):
@@ -654,7 +657,9 @@ class App:
         items.append(("Pokédex", "What you're still missing, and where to get it", self.open_dex))
         if g and not g["archive"] and tpak.several_players(g["path"]):
             items.append(("Lineups", f"Remember who has which cartridge in {g['name']}", lambda: self.open_lineups(g)))
-        items.append(("Memory Paks", "Put N64 saves from a Memory Pak in a game, or take them out", self.open_paks))
+        items.append(("Memory Paks", "Move N64 saves between Memory Paks and games", self.open_paks))
+        items.append(("Camera photos", "Turn Game Boy Camera photos into pictures", self.open_camera))
+        items.append(("Real controllers", "Check the raphnet adapter, use N64 controllers directly, and lag", self.open_adapter))
         bio = tpak.bio_game()
         if bio:
             items.append(("Bio Sensor", lambda: "On for Tetris 64" if tpak.has_bio(self.state, bio) else "Off. For Tetris 64's Bio Tetris mode",
@@ -670,13 +675,213 @@ class App:
                        "text": "Tetris 64 came with a clip that felt your pulse. The emulator has a pretend one with a steady pulse of 64, so you can "
                                "play Bio Tetris without it. While it's on, Tetris 64 has no Memory Pak."}
 
+    # ---- the raphnet adapter and what's on it
+    def with_controller(self, pak, fn):
+        """Do something with a real pak. Asks which controller when more than one has such a pak."""
+        got = {}
+        realpak.chosen = None
+
+        def work():
+            with contextlib.suppress(realpak.PakError):          # what's wrong is said by the job itself
+                got["found"] = [x for x in tpak.realpak.look() if x["pak"] == pak] if len(realpak.places()) > 1 else []
+
+        def pick(x):
+            realpak.chosen = x["player"]
+            self.pages.pop()
+            fn()
+
+        def done():
+            found = got.get("found", [])
+            if len(found) > 1:
+                self.open_page("Which Controller?", f"More than one has a {pak}", [
+                    (f"Controller {x['player']}", x["title"] or pak, lambda x=x: pick(x)) for x in found])
+            else:
+                realpak.chosen = found[0]["player"] if found else None
+                fn()
+        self.job(work, done, "Looking at the controllers...")
+
+    def open_adapter(self):
+        got = {}
+
+        def items():
+            found = page["found"]
+            rows = [(f"Controller {x['player']}: {x['pad'] or 'nothing'}", (x["pak"] or "Nothing in its slot") + (f" with {x['title']}" if x["title"] else "")
+                     if x["pad"] == "N64 controller" else x["adapter"], lambda x=x: self.open_controller(x)) for x in found]
+            on = self.state.get("direct")
+            rows.append((f"Direct controllers: {'on' if on else 'off'}", "Experimental. Games talk to the real controllers themselves", self.ask_direct))
+            if found:
+                rows.append((f"Lag: {found[0]['interval']} ms" if found[0]["interval"] else "Lag", "How often the adapter looks at the controllers", self.open_lag))
+            return [*rows, ("Look again", "After plugging something in", self.look_adapter)]
+
+        def side(p, x, y, w, h):
+            self.plate(PANEL, x, y, w, h, 20)
+            ty = y + 18
+            if p["problem"]:
+                ty = self.para(p["problem"], x + 22, ty, w - 44, 15, ORANGE) + 8
+                self.para("This needs a third-generation raphnet adapter, with N64 controllers. Two dual adapters give you all four.", x + 22, ty, w - 44, 14, MUTED)
+                return
+            for name in dict.fromkeys((f["adapter"], f["version"]) for f in p["found"]):
+                self.text(name[0], x + 22, ty, 15, INK, True, w=w - 44)
+                self.text(f"Firmware {name[1]}", x + 22, ty + 21, 13, MUTED, w=w - 44)
+                ty += 50
+            self.para("Pick a controller to test its stick, buttons and Rumble Pak.", x + 22, ty + 4, w - 44, 14, INK)
+
+        page = {"title": "Real Controllers", "note": "", "sel": 0, "top": 0, "side": side, "found": [], "problem": None, "fresh": items, "adapter": True}
+
+        def work():
+            try:
+                got.update(found=realpak.look(), problem=None)
+            except realpak.PakError as e:
+                got.update(found=[], problem=str(e))
+
+        def done():
+            page.update(got)
+            page["items"] = items()
+            if page not in self.pages:
+                self.pages.append(page)
+            page["sel"] = min(page["sel"], len(page["items"]) - 1)
+        self.look_adapter = lambda: self.job(work, done, "Looking at the controllers...")
+        page["items"] = []
+        self.look_adapter()
+
+    def open_controller(self, x):
+        if x["pad"] != "N64 controller":
+            self.tell(f"Controller {x['player']}", "Nothing is plugged in here." if not x["pad"] else f"This is a {x['pad']}. The app only works with N64 controllers.")
+            return
+        n = x["player"]
+
+        def test():
+            got = {}
+
+            def progress(seconds):
+                self.busy, self.dirty = f"Turn the stick all the way round and press every button. {seconds} s", True
+
+            def done():
+                g = got["seen"]
+                far = min(g[k] for k in ("left", "right", "up", "down"))
+                verdict = "That's a good stick." if far >= 75 else "That's normal for a used stick." if far >= 60 else "The stick doesn't reach far. It may be worn."
+                missing = [b for names in realpak.BUTTONS for b in names if b and b not in g["buttons"]]
+                self.tell(f"Controller {n}", f"The stick went {g['left']} left, {g['right']} right, {g['up']} up and {g['down']} down. A new one reaches about 80. {verdict} "
+                          + ("Every button works." if not missing else "Not pressed: " + ", ".join(missing) + "."))
+            self.job(lambda: got.update(seen=realpak.try_controller(n, progress=progress)), done, "Get ready...")
+
+        items = [("Test stick and buttons", "Takes 10 seconds", test)]
+        if x["pak"] == "Rumble Pak":
+            items.append(("Shake", "Tests the Rumble Pak", lambda: self.job(lambda: realpak.buzz(n), lambda: self.say("Did it shake?"), "Shaking...")))
+        if x["pak"] == "Memory Pak":
+            items.append(("See its saves", "Reads the Memory Pak", lambda: self.see_pak(("real", n), f"Controller {n}")))
+        self.open_page(f"Controller {n}", x["pak"] + (f" with {x['title']}" if x["title"] else ""), items)
+
+    def ask_direct(self):
+        on = self.state.get("direct")
+        change = lambda: self.job(lambda: tpak.set_direct(not on), lambda: self.say(f"Direct controllers are {'off' if on else 'on'}"), "One moment...")
+        self.dialog = {"title": "Direct controllers", "sel": 0, "options": [("Turn off" if on else "Turn on", change), ("Cancel", None)],
+                       "text": "Experimental. N64 games get your real controllers, up to 4, with the Rumble, Memory or Transfer Paks in them. Other gamepads don't work then. "
+                               "To quit, hold L, Z and Start for 3 seconds. It works in Mupen64Plus, while an adapter is plugged in, and not in "
+                               "games that have a cartridge from this app."}
+
+    def open_lag(self):
+        now = next((p["found"][0]["interval"] for p in self.pages if p.get("adapter") and p["found"]), 0)
+
+        def ask(ms):
+            self.job(lambda: realpak.set_interval(ms), lambda: (self.pages.pop(), self.look_adapter()), "Setting the adapter...")
+        self.open_page("Lag", "How often the adapter looks at the controllers. It remembers this itself", [
+            (f"Every {ms} ms" + (" (now)" if ms == now else ""), text, lambda ms=ms: ask(ms)) for ms, text in
+            ((1, "The least lag. If a controller acts up, pick a slower one"), (2, "Very quick"), (3, "Quick"), (5, "What raphnet sets"), (8, "Slower. For controllers that have trouble"))])
+
+    # ---- Game Boy Camera photos
+    def open_camera(self):
+        def dump():
+            self.with_percent(tpak.dump_camera, lambda: self.say("The photos are copied"), "Copying the photos")
+
+        def items():
+            page["films"] = tpak.films(self.gb)
+            return [("Copy a real Camera", "Experimental. Needs a raphnet adapter", lambda: self.with_controller("Transfer Pak", dump))] + [
+                (f["name"], f"{len(f['photos'])} photo{'' if len(f['photos']) == 1 else 's'}", lambda f=f: self.open_film(f)) for f in page["films"]]
+
+        def side(p, x, y, w, h):
+            if p["sel"]:
+                self.draw_photo(p["films"][p["sel"] - 1]["photos"][0][1], x, y, w, h)
+            else:
+                self.plate(PANEL, x, y, w, h, 20)
+                self.para("Put the Game Boy Camera in a real Transfer Pak, in an N64 controller on a raphnet adapter. This only reads it.", x + 22, y + 18, w - 44, 15, INK)
+        page = {"title": "Camera Photos", "note": "", "sel": 0, "top": 0, "side": side, "fresh": items}
+        page["items"] = items()
+        self.pages.append(page)
+
+    def open_film(self, film):
+        def save(photos):
+            got = {}
+            self.job(lambda: got.update(n=tpak.save_photos(film, photos)), lambda: self.say(f"{got['n']} picture{'' if got['n'] == 1 else 's'} saved in Screenshots"), "Saving pictures...")
+        photos = film["photos"]
+        self.open_page("Camera Photos", film["name"], [("Save them all", f"As pictures, in {tpak.OS}'s Screenshots", lambda: save(photos))] + [
+            (f"Photo {n}", "Save this one", lambda one=(n, dots): save([one])) for n, dots in photos],
+            lambda p, *box: self.draw_photo(photos[max(0, p["sel"] - 1)][1], *box))
+
+    def draw_photo(self, dots, x, y, w, h):
+        self.plate(PANEL, x, y, w, h, 20)
+        scale = min((w - 36) / camera.WIDE, (h - 36) / camera.HIGH)
+        pw, ph = scale * camera.WIDE, scale * camera.HIGH
+        if self.photo is None or self.photo[0] is not dots:
+            self.photo = dots, pygame.image.frombuffer(b"".join(bytes([v]) * 3 for v in dots), (camera.WIDE, camera.HIGH), "RGB").copy()
+        rc = self.box(x + (w - pw) / 2, y + (h - ph) / 2, pw, ph)
+        self.screen.blit(pygame.transform.scale(self.photo[1], rc.size), rc)
+
     # ---- Memory Paks
+    def pak_places(self, then, title, note, skip=None):
+        """A list of every Memory Pak there is: in the controllers, in games and in files. then gets the place and its name."""
+        got = {"real": []}
+
+        def work():
+            with contextlib.suppress(realpak.PakError):
+                got["real"] = [x["player"] for x in realpak.look() if x["pak"] == "Memory Pak"]
+
+        def done():
+            places = [(("real", n), f"Controller {n}", "A real Memory Pak") for n in got["real"]]
+            count = lambda data: f"{len(tpak.mempak.notes(data))} saves, {tpak.mempak.left(data)} pages free"
+            places += [(("file", f["path"]), f["name"], f"File. {len(f['notes'])} save{'' if len(f['notes']) == 1 else 's'}") for f in tpak.scan_paks() if f["notes"] is not None]
+            for g in self.pak_games:
+                for n in (1, 2, 3, 4):
+                    data = tpak.game_pak(g["path"], n)
+                    if n == 1 or data and tpak.mempak.notes(data) or skip:              # an empty one is only good for putting something in
+                        places.append((("game", g["path"], n), g["name"] + (f", player {n}" if n > 1 else ""), "In the emulator. " + (count(data) if data else "Empty")))
+            self.open_page(title, note, [(name, line, lambda p=place, name=name: then(p, name)) for place, name, line in places if place != skip])
+            self.pages[-1]["empty"] = "No Memory Paks found."
+        self.job(work, done, "Looking for Memory Paks...")
+
+    def see_pak(self, place, name):
+        """The saves on one pak, to copy or move one."""
+        got = {}
+
+        def done():
+            notes = tpak.mempak.notes(got["data"])
+            if not notes:
+                self.tell(name, "There are no saves on this Memory Pak.")
+                return
+            self.open_page("Pick a Save", name, [(n["name"] or "No name", f"{n['pages']} page{'' if n['pages'] == 1 else 's'}", lambda n=n: self.pak_places(
+                lambda to, to_name: self.ask_move_note(place, name, n, to, to_name), "Where To?", f"{n['name']} from {name}", place)) for n in notes],
+                lambda p, *box: self.draw_notes(notes, *box))
+        self.with_percent(lambda progress: got.update(data=tpak.pak_at(place, progress)), done, "Reading the Memory Pak")
+
+    def ask_move_note(self, place, name, note, to, to_name):
+        def go(remove):
+            def done():
+                self.pages = [p for p in self.pages if p["title"] not in ("Pick a Save", "Where To?", "Move From")]
+                self.say(f"{note['name']} is {'moved' if remove else 'copied'}")
+            self.with_percent(lambda progress: tpak.move_note(place, note["slot"], to, remove, progress), done, "Moving the save" if remove else "Copying the save")
+        real = "real" in (place[0], to[0])
+        self.dialog = {"title": f"{note['name']} to {to_name}?", "sel": 0, "options": [("Copy", lambda: go(False)), ("Move", lambda: go(True)), ("Cancel", None)],
+                       "text": f"Copy leaves it on {name} too. If {to_name} has a save by this name for the same game, it's replaced. Both paks are backed up first."
+                               + (" Experimental with real paks: don't touch them until it's done. Some games don't accept a copied save." if real else " Some games don't accept a copied save.")}
+
     def open_paks(self):
         self.pak_games = tpak.pak_games()
 
         def items():
             page["files"] = tpak.scan_paks()
-            return [("Copy a real Memory Pak", "Experimental. Needs a raphnet adapter", dump), ("Take one out of a game", "Copies a game's own Memory Pak", self.pak_from_game)] + [
+            return [("Copy a real Memory Pak", "Experimental. Needs a raphnet adapter", lambda: self.with_controller("Memory Pak", dump)),
+                    ("Take one out of a game", "Copies a game's own Memory Pak", self.pak_from_game),
+                    ("Move one save", "Between any two Memory Paks", lambda: self.pak_places(self.see_pak, "Move From", "Which Memory Pak is the save on?"))] + [
                 (f["name"], "This file can't be read" if f["notes"] is None else f"{len(f['notes'])} save{'' if len(f['notes']) == 1 else 's'}", lambda f=f: self.open_pak(f))
                 for f in page["files"]]
 
@@ -684,14 +889,15 @@ class App:
             self.with_percent(tpak.dump_pak, lambda: self.say("The Memory Pak is copied"), "Copying the Memory Pak")
 
         def side(p, x, y, w, h):
-            if p["sel"] < 2:
+            if p["sel"] < 3:
                 self.plate(PANEL, x, y, w, h, 20)
                 self.para(("Put the Memory Pak in a real N64 controller, on a raphnet adapter. This only reads it: nothing on it changes.",
-                           "Every N64 game here has a Memory Pak of its own. This copies one to a file, so you can put it in another game or on a real pak.")[p["sel"]],
+                           "Every N64 game here has a Memory Pak of its own. This copies one to a file, so you can put it in another game or on a real pak.",
+                           "Copy or move a single save. Real Memory Paks in any controller, the ones in games, and files all work.")[p["sel"]],
                           x + 22, y + 18, w - 44, 15, INK)
                 self.para("You can also add .mpk files yourself, in the memory-paks folder inside system/add-ons/tpak2game.", x + 22, y + 150, w - 44, 13)
             else:
-                self.draw_notes(p["files"][p["sel"] - 2]["notes"], x, y, w, h)
+                self.draw_notes(p["files"][p["sel"] - 3]["notes"], x, y, w, h)
 
         page = {"title": "Memory Paks", "note": "", "sel": 0, "top": 0, "side": side, "fresh": items}
         page["items"] = items()
@@ -717,14 +923,14 @@ class App:
                 self.text(names[n["code"][:3]], x + 22, ty + 21, 12, MUTED, w=w - 44)
 
     def pak_from_game(self):
-        found = [(g, tpak.mempak.notes(tpak.game_pak(g["path"]) or b"")) for g in self.pak_games]
-        found = [(g, n) for g, n in found if n]
+        found = [(g, n, tpak.mempak.notes(tpak.game_pak(g["path"], n) or b"")) for g in self.pak_games for n in (1, 2, 3, 4)]
+        found = [x for x in found if x[2]]
         if not found:
             self.tell("No saves on Memory Paks yet", "Many N64 games save on their own cartridge instead. Those saves aren't on a Memory Pak.")
             return
-        take = lambda g: self.job(lambda: tpak.take_pak(g["path"]), lambda: (self.pages.pop(), self.say("Copied to a file")), "One moment...")
-        self.open_page("From a Game", "Pick a game", [(g["name"], f"{len(n)} save{'' if len(n) == 1 else 's'}", lambda g=g: take(g)) for g, n in found],
-                       lambda p, *box: self.draw_notes(found[p["sel"]][1], *box))
+        take = lambda g, player: self.job(lambda: tpak.take_pak(g["path"], player), lambda: (self.pages.pop(), self.say("Copied to a file")), "One moment...")
+        self.open_page("From a Game", "Pick a game", [(g["name"], f"Player {player}. {len(n)} save{'' if len(n) == 1 else 's'}", lambda g=g, player=player: take(g, player))
+                                                         for g, player, n in found], lambda p, *box: self.draw_notes(found[p["sel"]][2], *box))
 
     def open_pak(self, f):
         if f["notes"] is None:
@@ -734,14 +940,14 @@ class App:
         def write():
             def go():
                 self.with_percent(lambda progress: tpak.write_pak(f["path"], progress), lambda: self.say("It's on the real Memory Pak"), "Writing the Memory Pak")
-            self.dialog = {"title": "Write on a real Memory Pak?", "sel": 1, "options": [("Write it", go), ("Cancel", None)],
+            self.dialog = {"title": "Write on a real Memory Pak?", "sel": 1, "options": [("Write it", lambda: self.with_controller("Memory Pak", go)), ("Cancel", None)],
                            "text": "This replaces everything on the real pak. What's on it now is kept here as a file first. "
                                    "Experimental: not tried with a real pak yet, so use one you can afford to lose."}
 
         def delete():
             gone = lambda: self.job(lambda: tpak.delete_pak(f["path"]), lambda: self.pages.pop(), "One moment...")
             self.dialog = {"title": "Delete this file?", "sel": 1, "options": [("Delete", gone), ("Cancel", None)], "text": "Games that already use it keep their saves."}
-        self.open_page(f["name"], "", [("Put it in a game", "For player 1, in the emulator", lambda: self.pak_to_game(f)),
+        self.open_page(f["name"], "", [("Move one save", "To another Memory Pak", lambda: self.see_pak(("file", f["path"]), f["name"])), ("Put it in a game", "For any player, in the emulator", lambda: self.pak_to_game(f)),
                                        ("Write on a real pak", "Experimental. Needs a raphnet adapter", write), ("Delete", "Only this file", delete)],
                        lambda p, *box: self.draw_notes(f["notes"], *box))
 
@@ -753,16 +959,16 @@ class App:
             return
 
         def ask(g):
-            def go():
+            def go(player):
                 got = {}
 
                 def done():
                     self.pages = self.pages[:-2]
                     self.say(f"It's in {g['name']}" + (". The old one is kept as a file" if got["kept"] else ""))
-                self.job(lambda: got.update(kept=tpak.put_pak(f["path"], g["path"])), done, "One moment...")
-            self.dialog = {"title": f"Put it in {g['name']}?", "sel": 0, "options": [("Put it in", go), ("Cancel", None)],
+                self.job(lambda: got.update(kept=tpak.put_pak(f["path"], g["path"], player)), done, "One moment...")
+            self.dialog = {"title": f"{g['name']}: for which player?", "sel": 0, "options": [(f"Player {n}", lambda n=n: go(n)) for n in (1, 2, 3, 4)],
                            "text": ("" if g["code"][:3] in codes else "There is no save for this game on it. ") +
-                                   "It replaces player 1's Memory Pak in this game. If there are saves on the old one, it's kept as a file. "
+                                   "It replaces that player's Memory Pak in this game. To add a single save instead, use Move one save. If there are saves on the old one, it's kept as a file. "
                                    "Afterwards, start the game fresh, not from a save state."}
         self.open_page("Put It in a Game", f["name"], [(g["name"], "Has a save on this pak" if g["code"][:3] in codes else "No save on this pak", lambda g=g: ask(g)) for g in games])
 
@@ -793,6 +999,8 @@ class App:
             if save.exists() or (tpak.BACKUPS / x["system"] / save.stem).is_dir():
                 items.append(("Put back an older save", "This can be undone", lambda: self.open_older(x)))
             if save.exists() and pokesave.version(x["title"], x["japan"]):
+                if tpak.has_clock(x):
+                    items.append(("Set the clock", "The game asks for the time again", lambda: self.ask_clock(x)))
                 items.append(("Pokédex", "What's missing, and where to get it", lambda: self.open_dex(x["path"])))
         if g and self.picker["several"]:
             items.append(("Lineups", "Remember who has which cartridge", lambda: self.open_lineups(g)))
@@ -800,6 +1008,12 @@ class App:
             items.append(("My game isn't listed", "For ROM hacks: shows all your Game Boy games", self.show_all))
         if items:
             self.open_page(x["name"] if x else "More", "", items, x and (lambda p, *box: self.draw_save(tpak.about_save(x["path"], save), *box, there=save.exists())))
+
+    def ask_clock(self, x):
+        go = lambda: self.job(lambda: tpak.reset_clock(x["path"], x["system"]), lambda: self.say("Continue the game to set its clock"), "One moment...")
+        self.dialog = {"title": "Set the clock?", "sel": 0, "options": [("Yes", go), ("Cancel", None)],
+                       "text": f"For when {x['name']} thinks it's another day or time, such as after moving a save. The next time you choose Continue, the game asks for "
+                               "the day and time itself. Start it fresh, not from a save state. The save is backed up first."}
 
     def ask_copy(self, x):
         def named(who):
@@ -833,7 +1047,7 @@ class App:
             new = tpak.short_name(x["path"]).split(" (")[0]
             self.dialog = {"title": f"Make {new} ({who})?", "sel": 0,
                            "options": [("Start a new game", lambda: make(False))] + ([("Copy the save too", lambda: make(True))] if has else []) + [("Cancel", None)],
-                           "text": "It gets a save of its own. To see it in the Game Boy list as well, choose Update Gamelists in Batocera's Game Settings afterwards."}
+                           "text": "It gets a save of its own. To see it in the Game Boy list as well, choose Update Gamelists in Game Settings afterwards."}
         self.ask_name("New Copy", f"Who is this {tpak.nice(x['path'])} for?", "Type a name, such as Page", named)
 
     def open_older(self, x):
@@ -1135,13 +1349,13 @@ class App:
     @staticmethod
     def after_closing(command):
         """Run something once this app and the file manager are closed."""
-        script = ("sleep 2; while pidof pcmanfm >/dev/null || pgrep -f '[e]mulatorlauncher|[b]atocera-launch' >/dev/null; "
+        script = ("sleep 2; while pidof pcmanfm pcmanfm-qt >/dev/null || pgrep -f '[e]mulatorlauncher|[b]atocera-launch' >/dev/null; "
                   "do sleep 1; done; sleep 2; " + command)
         subprocess.Popen(["sh", "-c", script], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def do_restart(self):
-        self.after_closing(f"python3 '{tpak.__file__}' menu-on now; batocera-es-swissknife --restart")
+        self.after_closing(f"python3 '{tpak.__file__}' menu-on now; {'hippos' if tpak.hippos.ON else 'batocera-es'}-swissknife --restart")
         self.running = False
 
     def inside(self):

@@ -21,10 +21,12 @@ import glob
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tarfile
@@ -39,7 +41,9 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import camera
 import esmenu
+import hippos
 import mempak
 import pokesave
 import pokewhere
@@ -50,21 +54,25 @@ from realpak import PakError
 
 USERDATA = Path(os.environ.get("TPAK_USERDATA", "/userdata"))
 LIBRETRO = Path(os.environ.get("TPAK_LIBRETRO", "/usr/lib/libretro"))
+OS = hippos.NAME
 HERE = Path(__file__).resolve().parent
 HOME = USERDATA / "system" / "add-ons" / "tpak2game"
+SERVICE = USERDATA / "system" / "services" / "tpak2game"
 OLD_HOME = USERDATA / "system" / "transfer-pak"          # where versions before the move lived
 ROMS, SAVES = USERDATA / "roms", USERDATA / "saves"
-CONF = USERDATA / "system" / "batocera.conf"
+CONF = USERDATA / "system" / ("hippos.conf" if hippos.ON else "batocera.conf")
 STATE, CARTS, BACKUPS = HOME / "state.json", HOME / "carts", HOME / "backups"
 PICTURES = HOME / "cartridges"
 LOG = USERDATA / "system" / "logs" / "tpak2game.log"
 REAL = HOME / "real-cartridges"
 PAKS = HOME / "memory-paks"
+FILM = HOME / "camera"
+PHOTOS = USERDATA / "screenshots"
 KEEP_BACKUPS = 20
 ARCHIVES = (".zip", ".7z")
 SETTINGS = {
-    "emulator": "libretro",
-    "core": "mupen64plus-next",
+    "emulator": esmenu.EMULATOR,
+    "core": esmenu.BASE,
     "mupen64plus-pak1": "transfer",
 }
 RAM_SIZES = {1: 0x800, 2: 0x2000, 3: 0x8000, 4: 0x20000, 5: 0x10000}
@@ -225,7 +233,7 @@ def conf_edit(changes):
     """Set {key: value} in batocera.conf (None removes). Returns the old values."""
     with contextlib.ExitStack() as stack:
         with contextlib.suppress(OSError):  # the lock batocera-settings-set uses
-            lock = stack.enter_context(open("/var/run/knulli-settings-set.lock", "a"))
+            lock = stack.enter_context(open(CONF.with_name(f".{CONF.name}.lock") if hippos.ON else "/var/run/knulli-settings-set.lock", "a"))
             fcntl.flock(lock, fcntl.LOCK_EX)
         raw = CONF.read_bytes() if CONF.exists() else b""
         lines = raw.split(b"\n")
@@ -740,6 +748,7 @@ def backup_folder(link):
 
 
 def side_files(n64):
+    n64 = hippos.real_place(n64) if hippos.ON else n64
     return Path(str(n64) + ".gb"), Path(str(n64) + ".sav")
 
 
@@ -824,7 +833,7 @@ def repair(n64, link):
 
 # ---------------------------------------------------------------- insert / eject
 def core_available():
-    return (LIBRETRO / "mupen64plus-next_libretro.so").exists()
+    return bool(hippos.core_file(esmenu.BASE)) if hippos.ON else (LIBRETRO / "mupen64plus-next_libretro.so").exists()
 
 
 def system_of(gb):
@@ -883,7 +892,7 @@ def insert(n64, gb, system, matches=()):
     """Put a Game Boy game in an N64 game's Transfer Pak, and load the ones that match for swapping."""
     n64, gb = Path(n64), Path(gb)
     if not core_available():
-        raise PakError("This Batocera build doesn't include the Mupen64Plus-Next N64 core, which the Transfer Pak needs.")
+        raise PakError(f"This {OS} build doesn't include the Mupen64Plus-Next N64 core, which the Transfer Pak needs.")
     if n64.suffix.lower() in ARCHIVES:
         had = {n64.with_suffix(e) for e in N64_EXTS if n64.with_suffix(e).exists()}
         n64 = unpack_n64(n64)
@@ -980,6 +989,11 @@ def loaded_carts(link):
     return sorted(((name, p) for p, name in names.items()), key=lambda c: norm(c[0]))
 
 
+def installed():
+    """Whether the app is switched on, which on HippOS is what adds it to the menu's start command."""
+    return SERVICE.exists()
+
+
 def write_menu(state):
     """Keep EmulationStation's add-on files in step. True when they changed."""
     games = {n64: loaded_carts(link) for n64, link in state["links"].items() if Path(n64).exists()}
@@ -987,7 +1001,7 @@ def write_menu(state):
     towers = {n64 for n64 in games if has_tower(n64)}
     changed = False
     try:
-        if games and esmenu.available():
+        if (games or hippos.ON and installed()) and esmenu.available():
             for path, data in zip((esmenu.SYSTEMS, esmenu.FEATURES), esmenu.build(games, several, Path(__file__), towers)):
                 if not path.exists() or path.read_bytes() != data:
                     write_atomic(path, data)
@@ -1045,6 +1059,25 @@ def remove_sides(n64, link):
     for side, mode in ((rom_side, link.get("rom_mode")), (save_side, link["mode"])):
         if side.is_symlink() or (mode == "copy" and side.is_file()):
             side.unlink()
+
+
+# ---------------------------------------------------------------- the clock in Gold, Silver and Crystal
+def has_clock(x):
+    return pokesave.version(x["title"], x["japan"]) in ("Gold", "Silver", "Crystal")
+
+
+def reset_clock(rom, system):
+    """Make the game ask for the day and time the next time it's continued. It does that itself when its clock went wrong."""
+    not_playing("fix its clock")
+    data = bytearray(save_file(rom, system).read_bytes())
+    if not about_save(rom, save_file(rom, system)):
+        raise PakError("This save can't be read, so it was left alone.")
+    data[0x0C60] = 0xFF                                        # sRTCStatusFlags, the way the game's own clock password sets it
+    with locked():
+        state = load_state()
+        use_save(state, str(rom), system, bytes(data), "the clock is asked for again")
+        save_state(state)
+    log(f"clock of {rom} will be asked for")
 
 
 # ---------------------------------------------------------------- lineups: who has which cartridge
@@ -1209,13 +1242,14 @@ def guard_save(n64, link):
 # Other one-player games stay in RetroArch.
 OTHERS = (2, 3, 4)
 SEVERAL_RULES = {"gen1", "stadium0", "gen12", "golf", "tennis"}      # games that read every player's pak
-BIN = Path(os.environ.get("TPAK_BIN", "/usr/bin")) / "mupen64plus"
+BIN = Path(os.environ.get("TPAK_BIN", hippos.MUPEN / "bin" if hippos.ON else "/usr/bin")) / "mupen64plus"
 REAL_BIN = BIN.with_name("mupen64plus.batocera")
-VIDEO = Path(os.environ.get("TPAK_PLUGINS", "/usr/lib/mupen64plus")) / "mupen64plus-video-glide64mk2.so"
+PLUGINS = Path(os.environ.get("TPAK_PLUGINS", hippos.MUPEN / "lib/mupen64plus" if hippos.ON else "/usr/lib/mupen64plus"))
+VIDEO = PLUGINS / "mupen64plus-video-glide64mk2.so"
 TOWER_RULES = {"gen1", "gen12"}                                       # the N64 games with a GB Tower
 ENGINE, ENGINE_RSP, ENGINE_GAMES = (HERE / f"engine-{n}" for n in ("core.so", "rsp.so", "games.ini"))
 ENGINE_VIDEO = VIDEO.with_name("mupen64plus-video-gliden64.so")
-SHARE = Path("/usr/share/mupen64plus")
+SHARE = hippos.MUPEN / "share/mupen64plus" if hippos.ON else Path("/usr/share/mupen64plus")
 N64_SAVES = HOME / "n64-saves"
 RUN = Path(os.environ.get("TPAK_RUN", "/tmp/tpak2game"))
 # RetroArch keeps all of an N64 game's saves in one file; the standalone emulator keeps one of each
@@ -1225,7 +1259,8 @@ SRM_SIZE = 0x48800
 
 def several_players(n64):
     """Whether this game can have a cartridge for each player on this machine."""
-    return (BIN.exists() or REAL_BIN.exists()) and VIDEO.exists() and n64_game(n64)["rule"] in SEVERAL_RULES and esmenu.available()
+    return (BIN.exists() or REAL_BIN.exists()) and VIDEO.exists() and n64_game(n64)["rule"] in SEVERAL_RULES and esmenu.available() \
+        and (not hippos.ON or engine_loads())
 
 
 @functools.lru_cache(None)
@@ -1450,6 +1485,8 @@ exec "{REAL_BIN}" "$@"
 
 
 def helper_on():
+    if hippos.ON:                                               # there the app starts the emulator itself
+        return
     if not REAL_BIN.exists():
         BIN.rename(REAL_BIN)
     BIN.write_text(HELPER)
@@ -1477,6 +1514,60 @@ def with_emulator(command, emulator, core):
 
 def launch(command):
     """Start an N64 game for EmulationStation: in RetroArch, or in the standalone emulator."""
+    n64, several, engine = make_ready(command)
+    if hippos.ON:
+        sys.exit(launch_on_hippos(command, several))
+    if not several:
+        os.execvp(command[0], command)
+    code = 1
+    try:
+        code = subprocess.run(with_emulator(command, "mupen64plus", "gliden64" if engine else "glide64mk2"), check=False).returncode
+    finally:
+        with locked():                                          # the hook has done this already, unless this drive can't run hooks
+            state = load_state()
+            link = state["links"].get(n64)
+            if link:
+                finish_several(n64, link)
+                save_state(state)
+        helper_off()
+    sys.exit(code if 0 <= code < 256 else 1)
+
+
+def launch_on_hippos(command, several):
+    """HippOS starts scripts without waiting for them, so everything around a game happens here. Returns the exit code."""
+    word = lambda option: command[command.index(option) + 1] if option in command[:-1] else ""
+    system, rom = word("-system"), os.path.abspath(word("-rom"))
+    emulator = word("-emulator") or (setting(rom, "emulator") if system == "n64" else "") or esmenu.usual_emulator() or ""
+    core = word("-core") or (setting(rom, "core") if system == "n64" else "") or esmenu.BASE
+
+    def around(event):
+        try:
+            hook(event, system, emulator, core, rom)
+        except Exception as e:                                  # whatever happens, the game starts
+            log(f"{event}: {e!r}")
+
+    around("gameStart")
+    try:
+        state, own = load_state(), False
+        if system == "n64":
+            own = several or Path(rom).suffix.lower() not in ARCHIVES and can_step_in() and (has_bio(state, rom) or has_direct(state, rom))
+        if own:
+            env = {**os.environ, "TPAK_ROM": rom}
+            code = subprocess.run([sys.executable, str(HERE / "hippos.py"), *with_emulator(command, "tpak2game", "tpak2game")[1:]], env=env, check=False).returncode
+            realpak.wake()
+            if code != hippos.NOT_POSSIBLE:
+                return code if 0 <= code < 256 else 1
+            log("HippOS's launcher works differently now, so this game opened without the app's changes")
+        paks = {f"mupen64plus-pak{n}": setting(rom, f"mupen64plus-pak{n}") for n in range(1, 5)} if system == "n64" else {}
+        with hippos.core_options({k: v for k, v in paks.items() if v}, USERDATA / "system/configs"):
+            code = subprocess.run(command, check=False).returncode
+        return code if 0 <= code < 256 else 1
+    finally:
+        around("gameStop")
+
+
+def make_ready(command):
+    """What to do for this game: (N64 game or None, whether the standalone emulator runs it, whether that's for GB Tower)."""
     n64, several, engine = None, False, False
     try:
         rom = os.path.abspath(command[command.index("-rom") + 1])
@@ -1511,35 +1602,52 @@ def launch(command):
         log(f"launch: {e!r}")
         several = False
         helper_off()
-    if not several:
-        os.execvp(command[0], command)
-    code = 1
-    try:
-        code = subprocess.run(with_emulator(command, "mupen64plus", "gliden64" if engine else "glide64mk2"), check=False).returncode
-    finally:
-        with locked():                                          # the hook has done this already, unless this drive can't run hooks
-            state = load_state()
-            link = state["links"].get(n64)
-            if link:
-                finish_several(n64, link)
-                save_state(state)
-        helper_off()
-    sys.exit(code if 0 <= code < 256 else 1)
+    return n64, several, engine
 
 
 def start_several(args):
     """Runs in the emulator's place, with the arguments that Batocera's launcher gives it."""
+    os.execv(REAL_BIN, [str(BIN), *(several_args(args, args[-1]) if args else args)])
+
+
+def several_args(args, rom):
+    """The emulator's arguments for this game, with the app's changes."""
     try:
         state = load_state()
-        n64, link = next(links_for(state, "n64", args[-1]), (None, None))
-        if has_bio(state, args[-1]):
+        n64, link = next(links_for(state, "n64", rom), (None, None))
+        if has_bio(state, rom):
             args = with_bio(args)
+        elif has_direct(state, rom):
+            args = with_direct(args, rom)
         elif link and link.get("playing"):
             args = with_cartridges(args, n64, {p: c for p, c in carts_in(link).items() if p in link["playing"]["players"]},
                                    link["playing"].get("engine"))
+        args = with_achievements(args, rom)
     except Exception as e:
         log(f"several players: {e!r}")
-    os.execv(REAL_BIN, [str(BIN), *args])
+    return args
+
+
+def with_engine(args, cfg, tower=True):
+    """Let the app's own emulator core run it: the one that knows GB Tower. RUN exists and gets the settings after this.
+    Without tower, graphics and sound stay as Batocera has them."""
+    text = lambda path: '"' + os.fsencode(str(path)).decode("latin-1") + '"'
+    data = args.index("--datadir") + 1
+    for folder in (SHARE, Path(args[data])):                # the graphics' and controllers' own files
+        for f in folder.glob("*") if folder.is_dir() else ():
+            if f.is_file() and f.name != "mupen64plus.cfg":
+                shutil.copy(f, RUN / f.name)
+    shutil.copy(ENGINE_GAMES, RUN / "mupen64plus.ini")
+    args[data] = str(RUN)
+    args[args.index("--corelib") + 1] = str(ENGINE)
+    cfg["Core"]["SharedDataPath"] = text(f"{RUN}/")
+    if not tower:
+        return args
+    args[args.index("--gfx") + 1] = str(ENGINE_VIDEO)
+    args = ["--rsp", str(ENGINE_RSP), *args]
+    cfg["rsp-cxd4"] = {"Version": "1", "DisplayListToGraphicsPlugin": "True", "AudioListToAudioPlugin": "False",
+                       "WaitForCPUHost": "False", "SupportCPUSemaphoreLock": "False"}
+    return args
 
 
 def with_cartridges(args, n64, carts, engine=False):
@@ -1568,19 +1676,7 @@ def with_cartridges(args, n64, carts, engine=False):
     RUN.mkdir(parents=True)
     args = [*args[:at], str(RUN), *args[at + 1:]]
     if engine:
-        data = args.index("--datadir") + 1
-        for folder in (SHARE, Path(args[data])):                # the graphics' and controllers' own files
-            for f in folder.glob("*") if folder.is_dir() else ():
-                if f.is_file() and f.name != "mupen64plus.cfg":
-                    shutil.copy(f, RUN / f.name)
-        shutil.copy(ENGINE_GAMES, RUN / "mupen64plus.ini")
-        args[data] = str(RUN)
-        args[args.index("--corelib") + 1] = str(ENGINE)
-        args[args.index("--gfx") + 1] = str(ENGINE_VIDEO)
-        args = ["--rsp", str(ENGINE_RSP), *args]
-        cfg["Core"]["SharedDataPath"] = text(f"{RUN}/")
-        cfg["rsp-cxd4"] = {"Version": "1", "DisplayListToGraphicsPlugin": "True", "AudioListToAudioPlugin": "False",
-                           "WaitForCPUHost": "False", "SupportCPUSemaphoreLock": "False"}
+        args = with_engine(args, cfg)
     with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
         cfg.write(f)
     return args
@@ -1588,7 +1684,7 @@ def with_cartridges(args, n64, carts, engine=False):
 
 # ---------------------------------------------------------------- Memory Paks
 # Batocera starts N64 games in Mupen64Plus or in RetroArch, and each keeps a game's Memory Paks in a file of its own:
-# <ROM's full name>.mpk with four paks in it, and four paks inside <ROM's name>.srm. The app keeps player 1's the same in both.
+# <ROM's full name>.mpk with four paks in it, and four paks inside <ROM's name>.srm. The app keeps a player's the same in both.
 RZIP = b"#RZIPv"
 
 
@@ -1624,10 +1720,10 @@ def pak_files(rom):
     return SAVES / "n64" / f"{Path(rom).name}.mpk", save_file(rom, "n64", N64_EXTS)
 
 
-def game_pak(rom):
-    """Player 1's Memory Pak of a game: the one that was used last. None when there is none yet."""
-    found = []
-    for path, at in zip(pak_files(rom), (0, 0x800)):
+def game_pak(rom, player=1):
+    """A player's Memory Pak in a game: the one that was used last. None when there is none yet."""
+    found, skip = [], (player - 1) * mempak.SIZE
+    for path, at in zip(pak_files(rom), (skip, 0x800 + skip)):
         with contextlib.suppress(OSError):
             data = path.read_bytes()[at:at + mempak.SIZE]
             if mempak.formatted(data):
@@ -1677,16 +1773,21 @@ def setting(rom, option):
     return next((v for v in (conf_get(k) for k in (f'n64["{name}"].{option}', f"n64.{option}", f"global.{option}")) if v not in (None, "", "auto")), None)
 
 
-def put_pak(path, rom):
-    """Put a Memory Pak file in a game, in player 1's controller. The game's own pak is kept as a file. Returns that file, if any."""
+def put_pak(path, rom, player=1):
+    """Put a Memory Pak file in a game, in a player's controller. The game's own pak is kept as a file. Returns that file, if any."""
+    kept = put_in_game(read_pak(path), rom, player)
+    log(f"put Memory Pak {path} in {rom} for player {player}")
+    return kept
+
+
+def put_in_game(data, rom, player=1):
     not_playing("change its Memory Pak")
-    data = read_pak(path)
     with locked():
         state = load_state()
-        if str(rom) in state["links"]:
-            raise PakError("Player 1's controller has a Transfer Pak in this game, and a controller holds one pak at a time. "
+        if player in carts_in(state["links"].get(str(rom), {"out": True})):
+            raise PakError(f"Player {player}'s controller has a Transfer Pak in this game, and a controller holds one pak at a time. "
                            "Eject the cartridge first.")
-        old = game_pak(rom)
+        old, at = game_pak(rom, player), (player - 1) * mempak.SIZE
         kept = keep_pak(old, f"{nice(rom)}, before") if old and old != data and mempak.notes(old) else None
         standalone, srm = pak_files(rom)
         now = srm.read_bytes() if srm.exists() else b"\xff" * 0x800 + b"".join(mempak.blank() for _ in range(4)) + b"\xff" * 0x28000
@@ -1697,24 +1798,23 @@ def put_pak(path, rom):
             paks = standalone.read_bytes() if standalone.exists() else b""
             if len(paks) != mempak.SIZE * 4:
                 paks = b"".join(mempak.blank() for _ in range(4))
-            write_atomic(standalone, data + paks[mempak.SIZE:])
+            write_atomic(standalone, paks[:at] + data + paks[at + mempak.SIZE:])
         backup(srm, f"n64/{srm.stem}")
-        write_atomic(srm, now[:0x800] + data + now[0x800 + mempak.SIZE:])
+        write_atomic(srm, now[:0x800 + at] + data + now[0x800 + at + mempak.SIZE:])
         park_auto_state("n64", srm, "another Memory Pak was put in")
         name = Path(rom).name.replace("=", "").replace("#", "")
         for core in ("mupen64plus", "parallel-n64"):               # RetroArch may have another pak in that controller
-            if setting(rom, f"{core}-pak1") not in (None, "memory"):
-                conf_edit({f'n64["{name}"].{core}-pak1': "memory"})
-    log(f"put Memory Pak {path} in {rom}")
+            if (setting(rom, f"{core}-pak{player}") or ("memory" if player == 1 else "none")) != "memory":
+                conf_edit({f'n64["{name}"].{core}-pak{player}': "memory"})
     return kept
 
 
-def take_pak(rom):
+def take_pak(rom, player=1):
     """Copy a game's Memory Pak to a file."""
-    data = game_pak(rom)
+    data = game_pak(rom, player)
     if not data or not mempak.notes(data):
         raise PakError("This game has no saves on its Memory Pak yet.")
-    return keep_pak(data, nice(rom))
+    return keep_pak(data, nice(rom) + (f", player {player}" if player > 1 else ""))
 
 
 def delete_pak(path):
@@ -1736,13 +1836,102 @@ def dump_pak(progress=None):
 
 def write_pak(path, progress=None):
     """Put a file on a real Memory Pak. What was on it is kept as a file."""
-    data = read_pak(path)
-    with real_pak() as pak:
-        old = pak.read_all(step_counter(pak.SIZE * 4, progress))
-        kept = keep_pak(old, "Real Memory Pak, before") if any(old) else None
-        pak.write_all(data, old, step_counter(pak.SIZE * 4, progress and (lambda n: progress(min(99, 50 + n)))))
+    kept = put_on_real(read_pak(path), None, progress)
     log(f"wrote {path} to a real Memory Pak")
     return kept
+
+
+# A place is where a pak is: ("file", path), ("game", ROM, player) or ("real", player)
+def pak_at(place, progress=None):
+    kind, where, *player = place
+    if kind == "file":
+        return read_pak(where)
+    if kind == "game":
+        return game_pak(where, *player) or mempak.blank()
+    with realpak.connected(realpak.find_memory, "a Memory Pak", where) as pak:
+        data = pak.read_all(step_counter(pak.SIZE * 2, progress))
+    if not mempak.formatted(data):
+        raise PakError("This Memory Pak is empty in a way that only an N64 can fix. Let a game format it first.")
+    return data
+
+
+def put_at(place, data, before, progress=None):
+    """Replace the pak in a place, given what was read from it. That is kept in the backups."""
+    kind, where, *player = place
+    if kind == "file":
+        if read_pak(where) != before:
+            raise PakError("This file changed in the meantime. Try again.")
+        backup(where, "memory-paks", "(before moving a save)")
+        write_atomic(Path(where), data)
+    elif kind == "game":
+        put_in_game(data, where, *player)
+    else:
+        put_on_real(data, where, progress, before)
+
+
+def move_note(source, slot, target, remove=False, progress=None):
+    """Copy one save from a pak to another, wherever they are. The original only goes away once the copy is in place."""
+    if source == target:
+        raise PakError("Pick two different Memory Paks.")
+    part = lambda n: progress and (lambda x: progress(min(99, (n * 100 + x) // 4)))
+    one, other = pak_at(source, part(0)), pak_at(target, part(1))
+    try:
+        new = mempak.with_save(other, one, slot)
+    except mempak.NoRoom as e:
+        raise PakError(str(e)) from None
+    put_at(target, new, other, part(2))
+    if remove:
+        put_at(source, mempak.without(one, slot), one, part(3))
+    log(f"{'moved' if remove else 'copied'} a save from Memory Pak {source} to {target}")
+
+
+def put_on_real(data, player=None, progress=None, expected=None):
+    with realpak.connected(realpak.find_memory, "a Memory Pak", player) as pak:
+        old = pak.read_all(step_counter(pak.SIZE * 4, progress))
+        if expected is not None and old != expected:
+            raise PakError("A different Memory Pak is in the controller now, so nothing was written.")
+        kept = keep_pak(old, "Real Memory Pak, before") if any(old) else None
+        pak.write_all(data, old, step_counter(pak.SIZE * 4, progress and (lambda n: progress(min(99, 50 + n)))))
+    return kept
+
+
+# ---------------------------------------------------------------- Game Boy Camera photos
+def films(gb):
+    """The Camera saves here that have photos: [{"path", "name", "photos": [(number, dots)]}]"""
+    paths = [(save_file(x["path"], x["system"]), x["name"]) for x in gb if re.search(r"(GAMEBOY|POCKET) ?CAMERA", x["title"])]
+    if FILM.is_dir():
+        paths += [(p, p.stem) for p in sorted(FILM.glob("*.sav"), reverse=True)]
+    found = []
+    for path, name in paths:
+        with contextlib.suppress(OSError):
+            photos = camera.photos(Path(path).read_bytes())
+            if photos:
+                found.append({"path": str(path), "name": name, "photos": photos})
+    return found
+
+
+def dump_camera(progress=None):
+    """Copy the save of a real Game Boy Camera, which has the photos in it. Returns its path."""
+    with realpak.connected() as cart:
+        if cart.chip != "camera":
+            raise PakError(f"The cartridge in the Transfer Pak is {cart.title}, not a Game Boy Camera.")
+        data = cart.read_save(None, step_counter(cart.ram * 2, progress))
+    FILM.mkdir(parents=True, exist_ok=True)
+    for path in FILM.glob("*.sav"):
+        if path.read_bytes() == data:
+            return str(path)
+    path = FILM / f"Game Boy Camera {time.strftime('%Y-%m-%d %H.%M.%S')}.sav"
+    write_atomic(path, data)
+    log(f"copied a Game Boy Camera to {path}")
+    return str(path)
+
+
+def save_photos(film, photos):
+    """Write photos as pictures, where Batocera keeps its screenshots. Returns how many there were."""
+    name = re.sub(r"[^\w ().-]", "", film["name"]).strip()
+    for number, dots in photos:
+        write_atomic(PHOTOS / f"{name} photo {number:02}.png", camera.png(dots))
+    return len(photos)
 
 
 # ---------------------------------------------------------------- the Bio Sensor of Tetris 64
@@ -1750,6 +1939,7 @@ def write_pak(path, progress=None):
 # setting names no pak at all, and that's the Bio Sensor in the only game that has one.
 BIO_CRC = "963ADBA6F7D5C89B"
 BIO_CORE = "glide64mk2"
+CANT_STEP_IN = "The app can't step in when a game starts " + ("on this computer" if hippos.ON else "from this kind of drive") + ", so this can't be used here."
 
 
 def bio_game():
@@ -1767,9 +1957,9 @@ def set_bio(rom, on):
     if on and Path(rom).suffix.lower() in ARCHIVES:
         raise PakError("This only works when Tetris 64 isn't zipped. Unzip it in the roms/n64 folder, update the game list, and try again.")
     if on and not (BIN.exists() or REAL_BIN.exists()):
-        raise PakError("This Batocera doesn't have Mupen64Plus, the emulator with the Bio Sensor.")
+        raise PakError(f"This {OS} doesn't have Mupen64Plus, the emulator with the Bio Sensor.")
     if on and not hooks_work():
-        raise PakError("The app can't step in when a game starts from this kind of drive, so the Bio Sensor can't be used here.")
+        raise PakError(CANT_STEP_IN)
     name = Path(rom).name.replace("=", "").replace("#", "")
     keys = [f'n64["{name}"].{option}' for option in ("emulator", "core")]
     with locked():
@@ -1777,7 +1967,7 @@ def set_bio(rom, on):
         bio = state.setdefault("bio", {})
         if on and str(rom) not in bio:
             bio[str(rom)] = {}
-            if (setting(rom, "emulator") or esmenu.usual_emulator()) != "mupen64plus":
+            if not hippos.ON and (setting(rom, "emulator") or esmenu.usual_emulator()) != "mupen64plus":
                 bio[str(rom)] = {"previous": list(conf_edit(dict(zip(keys, ("mupen64plus", BIO_CORE)))).values())}
                 state["restart"] = time.time()
         elif not on and str(rom) in bio:
@@ -1790,9 +1980,139 @@ def set_bio(rom, on):
     log(f"Bio Sensor {'on' if on else 'off'} for {rom}")
 
 
+def can_step_in():
+    """Whether the app can start games in Mupen64Plus itself, on HippOS."""
+    return hippos.ON and BIN.exists() and VIDEO.exists() and engine_loads()
+
+
 def hooks_work():
     """Batocera only calls scripts it may run, which some kinds of drive don't allow."""
+    if hippos.ON:
+        return can_step_in() and esmenu.available()
     return os.access(USERDATA / "system/scripts/tpak2game", os.X_OK)
+
+
+# ---------------------------------------------------------------- RetroAchievements
+# Mupen64Plus has none, so games that the app takes out of RetroArch, or steps into, get them from achieve.so. It uses the
+# login and the switch from Batocera's own settings. The site counts casual unlocks only: hardcore is for emulators it has checked.
+ACHIEVE = HERE / "achieve.so"
+EARNED = Path(os.environ.get("TPAK_RUN", "/tmp/tpak2game") + "-achievements.txt")
+
+
+def achievements_wanted(rom):
+    """Whether Batocera's achievements are on for this game, with a login: (user, token) or None."""
+    if (setting(rom, "retroachievements") or "0").lower() not in ("1", "true", "on", "yes"):
+        return None
+    login = conf_get("global.retroachievements.username"), conf_get("global.retroachievements.token")
+    return login if all(login) else None
+
+
+def chime(path):
+    """Two short notes, as a sound file."""
+    rate, notes = 22050, ((988, .09), (1319, .32))
+    wave = b"".join(struct.pack("<h", int(9000 * math.sin(2 * math.pi * f * i / rate) * (1 - i / (rate * t)))) for f, t in notes for i in range(int(rate * t)))
+    path.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(wave)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(wave)) + wave)
+
+
+def with_achievements(args, rom):
+    """The emulator's arguments with achievements added, or as they were when that can't be done."""
+    login = achievements_wanted(rom)
+    if not login or not ACHIEVE.is_file() or not engine_loads():
+        return args
+    if str(ENGINE) not in args:                                # only the app's own core tells about every screen refresh
+        at = args.index("--configdir") + 1
+        cfg = read_settings(Path(args[at]))
+        if not cfg.has_section("Core"):
+            cfg.add_section("Core")
+        if args[at] != str(RUN):
+            shutil.rmtree(RUN, ignore_errors=True)
+            RUN.mkdir(parents=True)
+        args = with_engine([*args[:at], str(RUN), *args[at + 1:]], cfg, tower=False)
+        with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
+            cfg.write(f)
+    pads = PLUGINS / "mupen64plus-input-sdl.so"
+    if "--input" in args:
+        at = args.index("--input")
+        pads = args[at + 1]
+        args = [*args[:at], *args[at + 2:]]
+    RUN.mkdir(parents=True, exist_ok=True)
+    chime(RUN / "achievement.wav")
+    EARNED.unlink(missing_ok=True)
+    settings = {"input": pads, "rom": rom, "user": login[0], "token": login[1], "agent": f"TPak2Game/{version() or '0.0.0'} (Linux) Mupen64Plus/2.6.0",
+                "log": EARNED, "sound": RUN / "achievement.wav", "host": os.environ.get("TPAK_ACHIEVE_HOST", "")}
+    path = RUN / "achieve.txt"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(b"".join(k.encode() + b"=" + os.fsencode(str(v)) + b"\n" for k, v in settings.items()))
+    os.environ["TPAK_ACHIEVE"] = str(path)
+    return ["--input", str(ACHIEVE), *args]
+
+
+def tell_achievements():
+    """After a game: what was earned, as a message in Batocera's menu."""
+    try:
+        lines = EARNED.read_text(encoding="utf-8", errors="replace").splitlines()
+        EARNED.unlink()
+    except OSError:
+        return
+    earned = [line.split(" ", 2)[2] for line in lines if line.startswith("EARNED ")]
+    problems = [line[8:] for line in lines if line.startswith("PROBLEM ")]
+    log("achievements: " + (" | ".join(lines) or "nothing heard"))
+    text = f"Achievement{'' if len(earned) == 1 else 's'} earned: {', '.join(earned)}" if earned else f"Achievements didn't work this time. {problems[0]}" if problems else ""
+    if text:
+        with contextlib.suppress(OSError, ValueError):
+            urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:1234/notify", text.encode(), {"Content-Type": "text/plain"}), timeout=3).close()
+
+
+# ---------------------------------------------------------------- direct controllers
+# raphnet's plugin lets the game talk to the real controllers, with whatever is in their slots. It replaces every other
+# controller, so it's only used while an adapter is connected, and not for a game whose cartridges are pretend ones.
+DIRECT = HERE / "direct.so"
+
+
+def direct_loads():
+    """Whether this Batocera can use the plugin that comes with the app."""
+    if os.environ.get("TPAK_ENGINE_LOADS"):
+        return os.environ["TPAK_ENGINE_LOADS"] == "yes"
+    if os.uname().machine != "x86_64" or not DIRECT.is_file():
+        return False
+    ran = subprocess.run([sys.executable, "-c", "import ctypes, sys; ctypes.CDLL(sys.argv[1], mode=2)", str(DIRECT)], capture_output=True, check=False)
+    return ran.returncode == 0
+
+
+def set_direct(on):
+    if on:
+        if not (BIN.exists() or REAL_BIN.exists()):
+            raise PakError(f"This {OS} doesn't have Mupen64Plus, the emulator that can do this.")
+        if not direct_loads():
+            raise PakError("Direct controllers only work on a PC, with Batocera 42 or later or HippOS.")
+        if not hooks_work():
+            raise PakError(CANT_STEP_IN)
+    set_options(direct=bool(on))
+    log(f"direct controllers {'on' if on else 'off'}")
+
+
+def has_direct(state, rom):
+    """Whether this game gets the real controllers now."""
+    return bool(state.get("direct")) and not has_bio(state, rom) and next(links_for(state, "n64", rom), None) is None \
+        and bool(realpak.adapters()[0]) and direct_loads()
+
+
+def with_direct(args, rom):
+    """The emulator's arguments with raphnet's plugin. Pokemon Stadium also gets the emulator core that can run it."""
+    args = ["--input", str(DIRECT), *args]
+    if n64_game(rom)["rule"] in TOWER_RULES and engine_loads() and (not hippos.ON or ENGINE_VIDEO.exists()):
+        at = args.index("--configdir") + 1
+        cfg = read_settings(Path(args[at]))
+        if not cfg.has_section("Core"):
+            cfg.add_section("Core")
+        cfg["Core"]["R4300Emulator"] = "1"
+        shutil.rmtree(RUN, ignore_errors=True)
+        RUN.mkdir(parents=True)
+        args = with_engine([*args[:at], str(RUN), *args[at + 1:]], cfg)
+        with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
+            cfg.write(f)
+    return args
 
 
 def has_bio(state, rom):
@@ -1866,14 +2186,19 @@ def hook(event, system, emulator="", core="", rom=""):
         return
     with locked():
         state = load_state()
-        if system == "n64" and has_bio(state, rom):
+        if system == "n64" and (event == "gameStop" and state.pop("stepped_in", None) or
+                                emulator == "mupen64plus" and event == "gameStart" and (has_bio(state, rom) or has_direct(state, rom))):
             try:
                 if event == "gameStop":
                     helper_off()
-                elif emulator == "mupen64plus":
+                    realpak.wake()
+                else:
                     helper_on()
+                    state["stepped_in"] = True
             except OSError as e:
-                log(f"Bio Sensor: {e!r}")
+                log(f"stepping in: {e!r}")
+        if system == "n64" and event == "gameStop":
+            tell_achievements()
         if event == "gameStart" and system != "n64":
             for link in state["links"].values():
                 for cart in link.get("players", {}).values():
@@ -1966,6 +2291,15 @@ def step_counter(total, progress):
         if progress and done[0] % 1024 == 0:
             progress(min(99, done[0] * 100 // total))
     return step
+
+
+def real_player(wanted=None, fits=None):
+    """Which controller has the right real cartridge, when there is more than one to choose from. None for the first there is."""
+    if len(realpak.places()) < 2:
+        return None
+    with_pak = [x for x in realpak.look() if x["id"]]
+    right = [x for x in with_pak if x["id"] == wanted or fits and fits(x["header"])]
+    return right[0]["player"] if right and len(with_pak) > 1 else None
 
 
 def look_at_cart():
@@ -2115,7 +2449,8 @@ def live_start(state, n64, link):
     link.pop("live_note", None)
     link.pop("live_cart", None)
     try:
-        with realpak.connected() as cart:
+        mine = lambda header: (match_cart(header) or [None])[0] == link["gb"]
+        with realpak.connected(player=real_player(fits=mine)) as cart:
             if cart.ram > LIVE_MAX:
                 raise PakError("The N64 emulator can't handle a save as big as this cartridge's.")
             rom = match_cart(cart.header)
@@ -2157,7 +2492,7 @@ def live_stop(link):
         if (REAL / f"{wanted}.sav").read_bytes() == data and not (REAL / f"{wanted}.unfinished").exists():
             link["live_note"] = [True, "Played live. The real cartridge is up to date."]
             return
-        with realpak.connected() as cart:
+        with realpak.connected(player=real_player(wanted)) as cart:
             same_game(cart, wanted)
             store_save(cart, data)
         link["live_note"] = [True, "Played live. Your progress is on the real cartridge."]
@@ -2369,18 +2704,22 @@ def sync_all():
             save_state(state)
 
 
-def es_started():
-    """When the running EmulationStation started, or None when it isn't running."""
+def menus():
+    """When each running EmulationStation started."""
     try:
         boot = next(int(line.split()[1]) for line in open("/proc/stat") if line.startswith("btime"))
         for comm in glob.glob("/proc/[0-9]*/comm"):
             with contextlib.suppress(OSError):
                 if Path(comm).read_text().strip() == "emulationstatio":  # the kernel cuts names at 15
                     fields = Path(comm).with_name("stat").read_text().rsplit(")", 1)[1].split()
-                    return boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+                    yield boot + int(fields[19]) / os.sysconf("SC_CLK_TCK")
     except (OSError, StopIteration, ValueError):
         pass
-    return None
+
+
+def es_started():
+    """When the running EmulationStation started, or None when it isn't running. HippOS runs a second one during games."""
+    return min(menus(), default=None)
 
 
 def needs_restart(state):

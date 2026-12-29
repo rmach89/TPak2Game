@@ -2,7 +2,7 @@
 
 # TPak2Game
 
-Plug your Game Boy games into your N64 games on [Batocera](https://batocera.org), the way the Transfer Pak did, and
+Plug your Game Boy games into your N64 games on [Batocera](https://batocera.org) or [HippOS](https://hippos-linux.org), the way the Transfer Pak did, and
 keep one save between them. Play Pokémon Red on the Game Boy, open Pokémon Stadium with the same team, then go
 straight back.
 
@@ -14,9 +14,9 @@ straight back.
 
 ## Install
 
-Needs Batocera 42 or later.
+Needs Batocera 42 or later, or [HippOS](#hippos).
 
-Connect to Batocera with [SSH](https://wiki.batocera.org/access_the_batocera_via_ssh) and run:
+Connect with [SSH](https://wiki.batocera.org/access_the_batocera_via_ssh) and run:
 
 ```
 curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh | bash
@@ -25,10 +25,61 @@ curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh | ba
 No SSH? Copy [`install.sh`](https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh) to `roms/ports`, update the
 game list and start **install** from Ports.
 
-It installs to `/userdata/system/add-ons/tpak2game`. After that TPak2Game is in the F1 menu, under Applications. 
+It installs to `/userdata/system/add-ons/tpak2game`. After that TPak2Game is in the F1 menu, under Applications.
+On HippOS it's on the desktop, and in the menu under Desktop Shortcuts.
 
 **Updates:** when you open the app and a newer version is out, it offers to update itself. Running the install command again
 does the same. Your links, saves and backups are kept.
+
+### HippOS
+
+Run the same install command, then restart HippOS once. Nearly everything below works there too, with these differences:
+
+- **GB Tower doesn't work on HippOS**, because it doesn't come with the graphics plugin (GLideN64) that GB Tower needs. Pokémon Stadium
+  itself opens and gets its cartridges.
+- Games for two or more players, the Bio Sensor and real controllers need a PC (x86_64).
+
+> **New in 1.6, and not tried on a real HippOS machine yet.** It was tested with HippOS's own launcher and stand-in games. Please
+> [say how it goes](https://github.com/rmach89/TPak2Game/issues).
+
+## Which games work
+
+Every N64 game below can use a Transfer Pak, and the app pairs each with its Game Boy games.
+
+| N64 game | Game Boy games | What it does |
+|---|---|---|
+| Pokémon Stadium | Pokémon Red, Pokémon Blue, Pokémon Yellow | Battle with your own team, store and trade Pokémon, and win prize Pokémon to send back. |
+| Pokémon Stadium 2 | Pokémon Red, Pokémon Blue, Pokémon Yellow, Pokémon Gold, Pokémon Silver, Pokémon Crystal | Battle and play minigames with your own team, move items, and get Mystery Gifts in Gold, Silver and Crystal. |
+| Mario Golf | Mario Golf | Play as your Game Boy story characters. The experience they earn goes back with them. |
+| Mario Tennis | Mario Tennis | Play as your Game Boy characters and take the experience back. Also unlocks characters and courts. |
+| Perfect Dark | Perfect Dark | Unlocks four cheats straight away. |
+| Mickey's Speedway USA | Mickey's Speedway USA | Unlocks Huey as a playable racer. |
+
+<details>
+<summary>Japanese games</summary>
+
+| N64 game | Game Boy games | What it does |
+|---|---|---|
+| Pocket Monsters Stadium 2 | Pocket Monsters Red, Pocket Monsters Green, Pocket Monsters Blue, Pocket Monsters Yellow | Battle with your own team, and store and trade Pokémon. |
+| Pocket Monsters Stadium Kin Gin | Pocket Monsters Red, Pocket Monsters Green, Pocket Monsters Blue, Pocket Monsters Yellow, Pocket Monsters Gold, Pocket Monsters Silver, Pocket Monsters Crystal | Battle and play minigames with your own team, and move items. |
+| Mario Golf 64 | Mario Golf GB | Play as your Game Boy story characters. The experience they earn goes back with them. |
+| Mario Tennis 64 | Mario Tennis GB | Play as your Game Boy characters and take the experience back. Also unlocks characters and courts. |
+| Pocket Monsters Stadium | Pocket Monsters Red, Pocket Monsters Green, Pocket Monsters Blue, Pocket Monsters Yellow | The first Stadium, never released outside Japan. Battle with your own team. |
+| Powerful Pro Yakyuu 6 | Power Pro Kun Pocket | Brings your Game Boy baseball players over. |
+| Powerful Pro Yakyuu 2000 | Power Pro Kun Pocket 2 | Brings your Game Boy baseball players over. |
+| Choro Q 64 2 | Choro Q Hyper Customable GB | Raises your car's top speed. |
+| Nushi Tsuri 64 | Umi no Nushi Tsuri 2 | Brings your fishing notebook over and adds sea fish. |
+| Nushi Tsuri 64: Shiokaze ni Notte | Kawa no Nushi Tsuri 4 | Brings your fishing notebook over. |
+| Puyo Puyo~n Party | Pocket Puyo Puyo Sun | Unlocks gallery pictures. |
+| Robot Ponkottsu 64 | Robot Ponkottsu, any version | Trade and battle with your Robopon, and get food items. |
+| Super B-Daman: Battle Phoenix 64 | Super B-Daman: Fighting Phoenix | Brings items over. |
+| Super Robot Taisen 64 | Super Robot Taisen: Link Battler | Shares character experience and unlocks units in both games. |
+| Beast Wars Metals 64 | Kettou Transformers Beast Wars | Changes your starting health and energy, and can unlock Megatron X. |
+| PD Ultraman Battle Collection 64 | Any Game Boy game | Each cartridge unlocks different characters. |
+
+</details>
+
+This list is the app's own Game Guide. It has not been checked by playing every pair.
 
 ## Use
 
@@ -87,6 +138,16 @@ four players and GB Tower all use it. Batocera's own emulators aren't changed, a
 - **If Stadium is slow**, set **GB Tower** to **Off** in its Advanced Game Options. One player then uses RetroArch, as before.
 - On other devices, such as a Raspberry Pi, everything stays as it was and GB Tower doesn't work.
 
+**Playing faster.** Stadium has faster Game Boys to unlock:
+
+| | Doduo Tower (2× speed) | Dodrio Tower (3×, or 4× for the older games in Stadium 2) |
+|---|---|---|
+| Pokémon Stadium | Win the Poké Cup or the Prime Cup in Round 1 | Win both |
+| Pokémon Stadium 2, with Red, Blue or Yellow | Finish the Gym Leader Castle or all the cups in Round 1 | Finish both |
+| Pokémon Stadium 2, with Gold, Silver or Crystal | The same, in Round 2 | Finish both |
+
+You can also hold **F** on a keyboard to run the whole N64 faster.
+
 > **New in 1.3.** Tested on one real machine with Pokémon Stadium (USA) and Pokémon Yellow. Pokémon Stadium 2 hasn't been tried.
 
 ### Tools
@@ -99,7 +160,10 @@ Press the **left button** (or A) on the main screen.
   date and what's in them. The save from now is kept too, so you can undo it.
 - **Pokédex** lists what you're still missing and where to get it, for one save or all of them together. If another save has it, it says
   which box it's in, so you can bring it over with Move Pokémon.
-- **Memory Paks** and the **Bio Sensor**: see below.
+- **Set the clock** is on the page of a Gold, Silver or Crystal save, for when the game thinks it's another day or time. The game asks for the
+  day and time itself the next time you choose Continue.
+- **Camera photos** saves the photos of a Game Boy Camera save as pictures, in your Screenshots. **New in 1.6.**
+- **Memory Paks**, **Real controllers** and the **Bio Sensor**: see below.
 - **Lineups**, **Move Pokémon** and **Report a problem** are here as well.
 
 ![Older saves with what's in them](images/older.png)
@@ -114,7 +178,8 @@ Batocera gives every N64 game a Memory Pak (or Controller Pak) of its own, and s
 
 - **Copy a real Memory Pak** to a file, or **write** a file on a real one. That needs one of the adapters under
   [Real cartridges](#real-cartridges), with the Memory Pak in the N64 controller.
-- **Put it in a game**, and the emulator uses it as player 1's Memory Pak. The old one is kept as a file if it had saves.
+- **Put it in a game**, for any of the four players. The old one is kept as a file if it had saves.
+- **Move or copy one save** from any Memory Pak to any other: a file, a game's or a real one. **New in 1.6.**
 - **Take one out of a game**, to keep it or to put it on a real pak.
 
 Files are in `/userdata/system/add-ons/tpak2game/memory-paks`. You can add your own there: `.mpk`, or `.n64` from a DexDrive.
@@ -124,6 +189,30 @@ Files are in `/userdata/system/add-ons/tpak2game/memory-paks`. You can add your 
 Many N64 games save on their own cartridge instead. Those saves aren't on a Memory Pak, and the app can't copy them from a real cartridge.
 
 > **New in 1.5.** Reading and writing real Memory Paks is **experimental**: it has only been tested against a simulated one.
+
+### Real controllers
+
+With a [raphnet adapter](#real-cartridges), N64 games in Mupen64Plus can read real N64 controllers directly, with their exact stick range and
+whatever pak is in them. Turn it on under Tools, **Real controllers**. The same page has a test for each controller and the adapter's lag setting.
+
+![Checking four real controllers](images/controllers.png)
+
+- **All four players** work, with two dual adapters.
+- **To quit a game**, hold **L + Z + Start** on any controller for 3 seconds.
+- Games with a cartridge plugged in through the app keep using Batocera's controllers.
+
+> **New in 1.6 and experimental:** tested against pretend adapters only, because the developer doesn't own one yet.
+
+### RetroAchievements
+
+RetroArch does achievements itself. Games that the app opens in Mupen64Plus instead (GB Tower, several players, the Bio Sensor and real
+controllers) now get them too. It uses the login and the switch in Game Settings.
+
+- You hear a sound when you earn one. What you earned is shown when you're back in the menu, not during the game.
+- **They count as casual, not hardcore.** RetroAchievements only counts hardcore from emulators it has checked. For hardcore in Pokémon
+  Stadium with one player, set **GB Tower** to **Off**, so the game opens in RetroArch.
+
+> **New in 1.6.** Tested with a stand-in for the RetroAchievements site, not with a real account yet.
 
 ### Bio Sensor
 
@@ -210,7 +299,7 @@ copy it once more afterwards.
 
 The controller doesn't respond while a cartridge is being read or written. The clock in games like Pokémon Gold isn't
 copied. Cartridges with ordinary Game Boy chips (MBC1, MBC2, MBC3, MBC5) and the Game Boy Camera are covered, but the
-Camera can't be played live. Live play needs a drive that can run scripts, so not exFAT or NTFS.
+Camera can't be played live. On Batocera, live play needs a drive that can run scripts, so not exFAT or NTFS.
 
 Adapter firmware is updated on a PC, with raphnet's
 [adapter manager](https://www.raphnet.net/programmation/gcn64tools/index_en.php).
@@ -246,7 +335,7 @@ Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same sa
 - Real cartridges work in player 1's pak only, and without GB Tower.
 - If Stadium says a cartridge "wasn't saved at a Pokémon Center", save inside one with the game's own menu, not a save state.
   You can battle without that.
-- **GB Tower works on PCs only** (see above). Elsewhere it says "The Transfer Pak is not set properly", even though the rest of
+- **GB Tower works on PCs with Batocera only** (see above). Elsewhere it says "The Transfer Pak is not set properly", even though the rest of
   Stadium reads the cartridge fine. Play from the Game Boy menu there. It uses the same save.
 
 ## How the menu option works
@@ -294,7 +383,7 @@ app's backups are kept. To delete those too, end the command with `| bash -s -- 
 
 ## For developers
 
-Run `./install.sh` from a copy of this project on Batocera to install that copy. Tests: `python3 -m pytest tests`. The
+Run `./install.sh` from a copy of this project on Batocera or HippOS to install that copy. Tests: `python3 -m pytest tests`. The
 picture tests also need Node and `TPAK_WORKER=/path/to/relay/worker.js`.
 
 To publish a new version, raise the number in `app/version.txt` and push to `main`. GitHub then runs the tests and makes the
@@ -320,6 +409,10 @@ GPL-2.0-or-later, see [LICENSE](LICENSE). Written with Claude.
   [Mupen64Plus-Next](https://github.com/libretro/mupen64plus-libretro-nx).
 - Lettering: Titan One by Rodrigo Fuenzalida, under the SIL Open Font License
   ([license](app/title-font-license.txt)).
+- Real controllers use raphnet's [Mupen64Plus plugin](https://github.com/raphnet/mupen64plus-input-raphnetraw) (GPL-2.0-or-later) with changes for
+  this app. `engine/direct/build.sh` builds `app/direct.so`.
+- Achievements use RetroAchievements' own library, [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT).
+  `engine/achieve/build.sh` builds `app/achieve.so`.
 - How the raphnet adapters and the Transfer Pak are spoken to was learned from the published source of
   [raphnet's tools](https://github.com/raphnet/gcn64tools) and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core).
   This app has its own code for it. Please don't send questions about this app to raphnet.
@@ -327,5 +420,5 @@ GPL-2.0-or-later, see [LICENSE](LICENSE). Written with Claude.
   [pret](https://github.com/pret). The results were checked with [PKHeX](https://github.com/kwsch/PKHeX), which isn't included.
 - Cartridge pictures: ScreenScraper and its contributors.
 
-Not affiliated with or endorsed by Nintendo or raphnet technologies. Game and console names are used only to say what works with what. No games,
+Not affiliated with or endorsed by Nintendo, raphnet technologies or RetroAchievements. Game and console names are used only to say what works with what. No games,
 saves or cartridge pictures are included.

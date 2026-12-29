@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Installs or updates TPak2Game on Batocera, from its latest release:
+# Installs or updates TPak2Game on Batocera or HippOS, from its latest release:
 #   curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh | bash
 # or put this file in roms/ports and start it from Ports.
 # Links, saves, settings and backups are kept when it's run again.
@@ -13,17 +13,21 @@ OLD=$SYSTEM/transfer-pak                 # where versions before the move lived
 SERVICE=$SYSTEM/services/tpak2game
 LOGS=$SYSTEM/logs
 
+HIPPOS=; [ -d /usr/lib/hippos ] && HIPPOS=1
+
 fail() {
     echo "TPak2Game was not installed: $1" >&2
     exit 1
 }
 
 main() {
-    [ -d "$SYSTEM" ] || fail "this isn't Batocera."
-    for tool in python3 tar curl batocera-services; do
+    [ -d "$SYSTEM" ] || fail "this isn't Batocera or HippOS."
+    SERVICES=batocera-services
+    [ -n "$HIPPOS" ] && SERVICES=hippos-services
+    for tool in python3 tar curl $SERVICES; do
         command -v "$tool" >/dev/null || fail "$tool is missing on this system."
     done
-    python3 -c "import pygame" >/dev/null 2>&1 || fail "this Batocera version has no pygame, which the app needs."
+    python3 -c "import pygame" >/dev/null 2>&1 || fail "this version of the system has no pygame, which the app needs."
     TMP=$(mktemp -d) || fail "no room for temporary files."
     trap 'rm -rf "$TMP"' EXIT
 
@@ -71,9 +75,18 @@ CHECK
     chmod +x "$APP/hook.sh" "$APP/run.sh" "$SERVICE" 2>/dev/null
 
     [ -n "$MOVED" ] && python3 "$APP/tpak.py" moved
-    batocera-services enable tpak2game
-    batocera-services start tpak2game
-    echo "TPak2Game $(cat "$APP/version.txt") is installed. Press F1 in the menu, then open it under Applications."
+    if [ -n "$HIPPOS" ]; then
+        [ "$(id -u)" = 0 ] && chown -R hippos: "$SYSTEM/add-ons" "$SERVICE" "$LOGS"
+        FIRST=; [ -f "$SYSTEM/configs/emulationstation/es_systems_tpak2game.cfg" ] || FIRST=1
+    fi
+    $SERVICES enable tpak2game
+    $SERVICES start tpak2game
+    if [ -n "$HIPPOS" ]; then
+        echo "TPak2Game $(cat "$APP/version.txt") is installed. You'll find it on the desktop, and in the menu under Desktop Shortcuts."
+        [ -n "$FIRST" ] && echo "Restart HippOS once before you play, so the menu knows about it."
+    else
+        echo "TPak2Game $(cat "$APP/version.txt") is installed. Press F1 in the menu, then open it under Applications."
+    fi
 
     case "$HERE" in
         */roms/ports) bash "$APP/run.sh" ;;      # started from the menu: open it right away

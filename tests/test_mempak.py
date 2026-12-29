@@ -24,7 +24,7 @@ def g(t):
     (r/'Tetris 64 (Japan).z64').write_bytes(n64('NTEJ','963ADBA6F7D5C89B')); t.PAK_GAMES.clear(); return t
 def kart(t): return str(t.U/'roms/n64/Mario Kart 64 (USA).z64')
 def test_reading(tmp_path):
-    assert M.notes(M.blank())==[] and M.formatted(M.blank()) and M.notes(TWO)==[{'code':'NKTE','name':'MARIOKART64.A','pages':20},{'code':'NTEA','name':'TETRIS 64.A','pages':3}]
+    assert M.notes(M.blank())==[] and M.formatted(M.blank()) and M.notes(TWO)==[{'slot':0,'code':'NKTE','name':'MARIOKART64.A','pages':20},{'slot':1,'code':'NTEA','name':'TETRIS 64.A','pages':3}]
     assert M.read_file(M.DEXDRIVE.ljust(0x1040,b'\0')+KART)==KART and M.read_file(KART)==KART and M.read_file(M.blank()+TWO+M.blank()*2)==TWO and M.read_file(M.blank()*4)
     for bad in (b'',os.urandom(0x8000),bytes(0x8000),KART[:-1],b'\xff'*0x20000): assert M.read_file(bad) is None
     broken=bytearray(TWO); broken[0x101]^=9; assert M.notes(broken)==M.notes(TWO); broken[0x201]^=9; assert M.read_file(bytes(broken)) is None          # the second list saves it
@@ -47,7 +47,7 @@ def test_refusals(g,monkeypatch):
     with pytest.raises(t.PakError,match='damaged'): t.put_pak(bad,k)
     with pytest.raises(t.PakError,match='no saves'): t.take_pak(k)
     t.insert(U/ST,U/RED,'gb')
-    with pytest.raises(t.PakError,match='Eject'): t.put_pak(f,U/ST)
+    with pytest.raises(t.PakError,match="Player 1's controller has a Transfer Pak"): t.put_pak(f,U/ST)
     _,srm=t.pak_files(k); srm.parent.mkdir(parents=True,exist_ok=True); srm.write_bytes(b'#RZIPv\1#zz')
     with pytest.raises(t.PakError,match='compression'): t.put_pak(f,k)
     assert srm.read_bytes()==b'#RZIPv\1#zz' and not t.pak_files(k)[0].exists(); srm.unlink()
@@ -119,3 +119,9 @@ def test_screens(bio,monkeypatch,size):
     label(a,'Take one out of a game'); label(a,'Mario Kart 64'); assert a.pages[-1]['title']=='Memory Paks'
     bench(t,monkeypatch,Mem(KART)); label(a,'Copy a real Memory Pak'); assert not a.dialog and any(i[0].startswith('Real Memory Pak') for i in a.pages[-1]['items'])
     label(a,'Old pak'); label(a,'Delete'); go(a,'left','ok'); assert not (t.PAKS/'Old pak.mpk').exists() and a.pages[-1]['title']=='Memory Paks' and not a.dialog; go(a,'back','back'); assert not a.pages
+def test_every_player_has_one(g):
+    t,k=g,kart(g); t.PAKS.mkdir(parents=True); f=t.PAKS/'a.mpk'; f.write_bytes(KART); t.put_pak(f,k); f.write_bytes(TWO)
+    for n in (3,4): t.put_pak(f,k,n)
+    assert [t.game_pak(k,n)==x for n,x in ((1,KART),(3,TWO),(4,TWO))]==[True]*3 and M.notes(t.game_pak(k,2))==[] and t.conf_get('n64["Mario Kart 64 (USA).z64"].mupen64plus-pak3')=='memory' and t.conf_get('n64["Mario Kart 64 (USA).z64"].mupen64plus-pak1') is None
+    sa,srm=t.pak_files(k); assert len(sa.read_bytes())==0x20000 and len(srm.read_bytes())==0x48800 and t.take_pak(k,3)==str(f); t.move_note(('game',k,3),1,('game',k,2),True); assert [n['name'] for n in M.notes(t.game_pak(k,2))]==['TETRIS 64.A'] and len(M.notes(t.game_pak(k,3)))==1 and t.game_pak(k,1)==KART
+    U=t.U; t.insert(U/ST,U/RED,'gb'); t.put_pak(f,str(U/ST),2); assert t.game_pak(U/ST,2)==TWO

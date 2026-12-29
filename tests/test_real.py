@@ -44,7 +44,7 @@ def test_finds_the_adapter(rp,monkeypatch,tmp_path):
     with pytest.raises(rp.NotReady,match='older model'):
         with rp.connected(): pass
     node(1,0x64,0,[5,1]); node(2,0x64,1,[5,1]); node(3,0x64,2,D); node(10,0x61,1,D[:15]+[40]+D[16:]); node(4,0x61,1,D,'0000046D'); node(5,0x2f,2,D)
-    assert rp.adapters()[0]==[('/dev/hidraw3','raphnet.net 64',63),('/dev/hidraw10','raphnet.net 61',40)]
+    assert rp.adapters()[0]==[('/dev/hidraw3','raphnet.net 64',63,2),('/dev/hidraw10','raphnet.net 61',40,1)]
 
 def broken():
     d=bytearray(gen1()); d[0x2600]^=0x55; return bytes(d)

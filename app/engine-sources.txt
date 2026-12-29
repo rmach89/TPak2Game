@@ -1,6 +1,33 @@
 engine-core.so and engine-games.ini: Mupen64Plus core, GPL-2.0-or-later
   https://github.com/mupen64plus/mupen64plus-core at eb403312affbf1e17ad3338367e9a998b2dc90a0
-  with four of Batocera's patches (https://github.com/batocera-linux/batocera.linux)
+  with four of Batocera's patches (https://github.com/batocera-linux/batocera.linux) and one of this app's
 engine-rsp.so: cxd4 RSP plugin, CC0
   https://github.com/mupen64plus/mupen64plus-rsp-cxd4 at 2a4a30094fdb9f593157cfec978c6560212752fd
+direct.so: raphnet's raw input plugin for Mupen64Plus, GPL-2.0-or-later, changed for this app
+  https://github.com/raphnet/mupen64plus-input-raphnetraw at 551360d8
+achieve.so: this app's own (GPL-2.0-or-later), with RetroAchievements' library rcheevos v12.5.0 in it, MIT (below)
+  https://github.com/RetroAchievements/rcheevos at 1433173220a7eaede6a9ed7a18e94117be1821e0
 The patches and the build script are in https://github.com/rmach89/TPak2Game, folder engine.
+
+rcheevos:
+MIT License
+
+Copyright (c) 2018 RetroAchievements.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

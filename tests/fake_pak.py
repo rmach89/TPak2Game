@@ -112,6 +112,8 @@ class Bench:
             return d
         if d[0] == 4:
             return b"\x043.6.1\0"
+        if d[0] == 2:
+            return bytes([2, d[1], 5])
         assert d[0] == 0x80 and self.suspended, "talked to the controller without pausing it"
         port, tx = d[1], d[3:3 + d[2]]
         got = b"" if port >= len(self.pads) or not self.pads[port] else self.controller(*self.pads[port], tx)
@@ -154,6 +156,7 @@ ACRC = {a: address_crc(a) for a in range(0, 0x10000, 32)}
 
 
 def plug_in(realpak, bench, monkeypatch):
+    realpak.chosen = None
     class Fake(realpak.Adapter):
         def __init__(self, device, name, size):
             self.name, self.size = name, size

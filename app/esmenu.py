@@ -13,10 +13,12 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import hippos
+
 SHARE = Path(os.environ.get("TPAK_ES_SHARE", "/usr/share/emulationstation"))
 USER = Path(os.environ.get("TPAK_USERDATA", "/userdata")) / "system/configs/emulationstation"
 SYSTEMS, FEATURES = USER / "es_systems_tpak2game.cfg", USER / "es_features_tpak2game.cfg"
-BASE = "mupen64plus-next"
+EMULATOR, BASE = ("retroarch", "mupen64plus_next") if hippos.ON else ("libretro", "mupen64plus-next")
 OPTION = "tpak_cartridge"
 TOWER = "tpak_tower"            # which emulator plays Pokemon Stadium
 OFF = "off"
@@ -62,7 +64,7 @@ def _n64():
 
 def _core_list(n64):
     for emulator in n64.iter("emulator"):
-        if emulator.get("name") == "libretro":
+        if emulator.get("name") == EMULATOR:
             cores = emulator.find("cores")
             cores = emulator if cores is None else cores
             if any((c.text or "").strip() == BASE for c in cores.findall("core")):
@@ -94,7 +96,7 @@ def _base_features():
     except (OSError, ET.ParseError):
         root = None
     for emulator in root.findall("emulator") if root is not None else ():
-        if "libretro" in [n.strip() for n in emulator.get("name", "").split(",")]:
+        if EMULATOR in [n.strip() for n in emulator.get("name", "").split(",")]:
             for core in emulator.iter("core"):
                 if BASE in [n.strip() for n in core.get("name", "").split(",")]:
                     return core
@@ -106,9 +108,10 @@ def build(games, several=(), app=None, towers=()):
     for each player, and those in towers have a GB Tower; app is the script that starts both (see launch in tpak.py)."""
     n64 = _n64()
     command = re.sub(r"\s-(emulator|core)\s+\S+", "", " ".join(n64.findtext("command").split()))
-    command += f" -emulator libretro -core {BASE}"
+    command += f" -emulator {EMULATOR} -core {BASE}"
     # Should the app be deleted by hand, the first part comes out empty and the game still starts
-    through_app = f"$(ls '{app}' >/dev/null 2>&1 && echo python3 '{app}' launch) {command}"
+    first = f"$(ls '{app}' >/dev/null 2>&1 && echo python3 '{app}' launch) "
+    through_app = first + command
     emulators = copy.deepcopy(n64.find("emulators"))
     holder = ET.Element("system")
     holder.append(emulators)
@@ -117,7 +120,7 @@ def build(games, several=(), app=None, towers=()):
     options = ET.Element("cores")
     for path, carts in sorted(games.items()):
         name = core_name(path)
-        ET.SubElement(cores, "core", command=through_app if path in several or path in towers else command).text = name
+        ET.SubElement(cores, "core", command=through_app if path in several or path in towers or hippos.ON else command).text = name
         core = copy.deepcopy(base)
         core.set("name", name)
         parent = core.find("features")
@@ -146,9 +149,16 @@ def build(games, several=(), app=None, towers=()):
     systems = ET.Element("systemList")
     system = ET.SubElement(systems, "system")
     ET.SubElement(system, "name").text = "n64"
+    if hippos.ON:                                               # every game goes through the app: see hippos.py
+        ET.SubElement(system, "command").text = first + " ".join(n64.findtext("command").split())
+        for other in _parse("es_systems.cfg").iter("system"):
+            if (other.findtext("name") or "").strip() in ("gb", "gbc") and other.findtext("command"):
+                node = ET.SubElement(systems, "system")
+                ET.SubElement(node, "name").text = other.findtext("name").strip()
+                ET.SubElement(node, "command").text = first + " ".join(other.findtext("command").split())
     system.append(emulators)
     features = ET.Element("features")
-    ET.SubElement(features, "emulator", name="libretro").append(options)
+    ET.SubElement(features, "emulator", name=EMULATOR).append(options)
     out = []
     for root in (systems, features):
         ET.indent(root)

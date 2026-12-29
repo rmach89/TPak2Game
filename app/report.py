@@ -64,7 +64,7 @@ def computer():
     with contextlib.suppress(OSError):
         lines[0] += " from " + (tpak.HERE / "installed-from").read_text().strip()
     with contextlib.suppress(OSError):
-        lines.append("Batocera " + Path("/usr/share/batocera/batocera.version").read_text().strip())
+        lines.append(f"{tpak.OS} " + Path("/etc/hippos-version" if tpak.hippos.ON else "/usr/share/batocera/batocera.version").read_text().strip()[:200])
     lines.append(os.uname().machine)
     with contextlib.suppress(OSError):
         cpu = re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text())

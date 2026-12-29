@@ -1,0 +1,201 @@
+diff --git a/src/gcn64.c b/src/gcn64.c
+index 30a2dd2..7ecf535 100644
+--- a/src/gcn64.c
++++ b/src/gcn64.c
+@@ -23,6 +23,7 @@
+ #include "gcn64lib.h"
+ #include "requests.h"
+ 
++#include <time.h>
+ #include "hidapi.h"
+ 
+ static int dusbr_verbose = 0;
+@@ -67,6 +68,22 @@ static struct supported_adapter supported_adapters[] = {
+ 	{ OUR_VENDOR_ID, 0x0063, 2, { 2, 1 } }, // (2x GC/N64 mode)
+ 	{ OUR_VENDOR_ID, 0x0064, 2, { 2, 1 } }, // (2x N64-only mode)
+ 	{ OUR_VENDOR_ID, 0x0067, 1, { 1, 1 } }, // (GC/N64 in GC keyboard mode)
++	{ OUR_VENDOR_ID, 0x0062, 1, { 1, 1 } }, // (GC mode)
++	{ OUR_VENDOR_ID, 0x0065, 2, { 2, 1 } }, // (2x GC-only mode)
++	{ OUR_VENDOR_ID, 0x0066, 1, { 1, 1 } }, // (keyboard mode)
++	{ OUR_VENDOR_ID, 0x0068, 2, { 2, 1 } }, // (keyboard and joystick mode)
++
++	// GC/N64 USB v3.7.x flavours (added by TPak2Game)
++	{ OUR_VENDOR_ID, 0x0090, 1, { 1, 1 } }, // (GC/N64 mode)
++	{ OUR_VENDOR_ID, 0x0091, 1, { 1, 1 } }, // (N64 mode)
++	{ OUR_VENDOR_ID, 0x0092, 1, { 1, 1 } }, // (GC mode)
++	{ OUR_VENDOR_ID, 0x0093, 2, { 2, 1 } }, // (2x GC/N64 mode)
++	{ OUR_VENDOR_ID, 0x0094, 2, { 2, 1 } }, // (2x N64-only mode)
++	{ OUR_VENDOR_ID, 0x0095, 2, { 2, 1 } }, // (2x GC-only mode)
++	{ OUR_VENDOR_ID, 0x0096, 1, { 1, 1 } }, // (keyboard mode)
++	{ OUR_VENDOR_ID, 0x0097, 1, { 1, 1 } }, // (keyboard mode 2)
++	{ OUR_VENDOR_ID, 0x0098, 2, { 2, 1 } }, // (keyboard and joystick mode)
++	{ OUR_VENDOR_ID, 0x0099, 1, { 1, 1 } }, // (keyboard mode 3)
+ 
+ 	{ }, // terminator
+ };
+@@ -352,6 +369,8 @@ int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned
+ 		return -1;
+ 	}
+ 
++	time_t started = time(NULL); // TPak2Game: an adapter that was unplugged mustn't hang the game
++
+ 	/* Answer to the command comes later. For now, this is polled, but in
+ 	 * the future an interrupt-in transfer could be used. */
+ 	do {
+@@ -362,6 +381,10 @@ int gcn64_exchange(gcn64_hdl_t hdl, unsigned char *outcmd, int outlen, unsigned
+ 		}
+ 		if (n==0) {
+ //			printf("."); fflush(stdout);
++			if (time(NULL) - started > 2) {
++				n = -1;
++				break;
++			}
+ 		}
+ 
+ 	} while (n==0);
+diff --git a/src/plugin_back.c b/src/plugin_back.c
+index 7f81440..fe7fde3 100644
+--- a/src/plugin_back.c
++++ b/src/plugin_back.c
+@@ -35,6 +35,7 @@
+ 
+ #include <stdio.h>
+ #include <string.h>
++#include <time.h>
+ #include "plugin_back.h"
+ #include "gcn64.h"
+ #include "gcn64lib.h"
+@@ -296,6 +297,49 @@ int pb_controllerCommand(int Control, unsigned char *Command)
+ 	return 0;
+ }
+ 
++/* TPak2Game: while the game reads a controller directly, nothing else sees its buttons, so there has to be
++ * a way out on the controller itself. L, Z and Start held together for two seconds stop the game. */
++static void (*g_quit)(void) = NULL;
++
++void pb_onQuit(void (*fn)(void))
++{
++	g_quit = fn;
++}
++
++static int pb_channelOf(const struct adapter *adap, int chn)
++{
++	int i;
++
++	for (i=0; i<g_n_channels; i++) {
++		if (g_channels[i].adapter == adap && g_channels[i].chn == chn)
++			return i;
++	}
++	return 0;
++}
++
++static void pb_watchQuit(int channel, const struct blockio_op *op)
++{
++	static time_t since[MAX_CHANNELS];
++	struct timespec now;
++
++	if (op->tx_len != 1 || op->tx_data[0] != 0x01 || op->rx_len != 4)
++		return;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	if ((op->rx_data[0] & 0x30) == 0x30 && (op->rx_data[1] & 0x20)) {
++		if (!since[channel])
++			since[channel] = now.tv_sec;
++		else if (now.tv_sec - since[channel] > 2 && g_quit) {
++			void (*quit)(void) = g_quit;
++
++			g_quit = NULL;
++			DebugMessage(PB_MSG_INFO, "L + Z + Start on controller %d: stopping the game", channel + 1);
++			quit();
++		}
++	} else {
++		since[channel] = 0;
++	}
++}
++
+ static int pb_performIo(void)
+ {
+ 	struct adapter *adap;
+@@ -339,6 +383,7 @@ static int pb_performIo(void)
+ 				// in PIFram, the read length is one byte before the tx data. A rare
+ 				// occasion to use a negative array index ;)
+ 				biops[i].tx_data[-1] = biops[i].rx_len;
++				pb_watchQuit(pb_channelOf(adap, biops[i].chn), &biops[i]);
+ 
+ #ifdef TRACE_BLOCK_IO
+ 				if (EXTENSION_RW_ONLY && (!op_was_extio[i])) // Read
+@@ -356,8 +401,9 @@ static int pb_performIo(void)
+ #endif
+ 			}
+ 		} else {
+-			// For debugging
+-			//exit(1);
++			// TPak2Game: tell the game that nobody answered
++			for (i=0; i<adap->n_ops; i++)
++				biops[i].tx_data[-1] = (biops[i].rx_len & BIO_RXTX_MASK) | BIO_RX_LEN_TIMEDOUT;
+ 		}
+ 
+ 		adap->n_ops = 0;
+diff --git a/src/plugin_back.h b/src/plugin_back.h
+index d2aa859..485d85c 100644
+--- a/src/plugin_back.h
++++ b/src/plugin_back.h
+@@ -12,6 +12,7 @@ typedef void (*pb_debugFunc)(int level, const char *message, ...);
+ 
+ int pb_init(pb_debugFunc debugFn);
+ int pb_shutdown(void);
++void pb_onQuit(void (*fn)(void)); // TPak2Game: what L + Z + Start does
+ int pb_scanControllers(void);
+ int pb_readController(int Control, unsigned char *Command);
+ int pb_controllerCommand(int Control, unsigned char *Command);
+diff --git a/src/plugin_front.c b/src/plugin_front.c
+index 28bbac7..421e7d5 100644
+--- a/src/plugin_front.c
++++ b/src/plugin_front.c
+@@ -43,6 +43,7 @@
+ #include "config.h"
+ #include "m64p_common.h"
+ #include "m64p_config.h"
++#include "m64p_frontend.h"
+ #include "m64p_plugin.h"
+ #include "m64p_types.h"
+ #include "osal_dynamiclib.h"
+@@ -118,6 +119,14 @@ static void DebugMessage(int level, const char *message, ...)
+ }
+ 
+ 
++static ptr_CoreDoCommand l_CoreDoCommand = NULL;
++
++static void stopGame(void)
++{
++	if (l_CoreDoCommand)
++		l_CoreDoCommand(M64CMD_STOP, 0, NULL);
++}
++
+ /* Mupen64Plus plugin functions */
+ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Context,
+                                    void (*DebugCallback)(void *, int, const char *))
+@@ -181,6 +190,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle CoreLibHandle, void *Con
+     }
+ #endif
+ 
++	l_CoreDoCommand = (ptr_CoreDoCommand) osal_dynlib_getproc(CoreLibHandle, "CoreDoCommand");
+ 	pb_init(DebugMessage);
+ 
+     l_PluginInit = 1;
+@@ -262,7 +272,7 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
+ 		}
+ 	}
+ 
+-    DebugMessage(PB_MSG_INFO, "%s version %i.%i.%i %s(compiled "__DATE__" "__TIME__") initialized.", PLUGIN_NAME, VERSION_PRINTF_SPLIT(PLUGIN_VERSION),
++    DebugMessage(PB_MSG_INFO, "%s version %i.%i.%i %s(changed for TPak2Game) initialized.", PLUGIN_NAME, VERSION_PRINTF_SPLIT(PLUGIN_VERSION),
+ #ifdef _DEBUG
+ 	"DEBUG "
+ #else
+@@ -304,6 +314,7 @@ EXPORT void CALL RomClosed(void)
+ 
+ EXPORT int CALL RomOpen(void)
+ {
++	pb_onQuit(stopGame);
+ 	pb_romOpen();
+ 	return 1;
+ }

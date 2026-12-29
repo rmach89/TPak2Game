@@ -23,11 +23,14 @@ PRODUCTS = {
                      *range(0x90, 0x93), 0x96, 0x97, 0x99), 1),
     **dict.fromkeys((*range(0x3B, 0x3E), 0x63, 0x64, 0x65, 0x68, 0x93, 0x94, 0x95, 0x98), 2),
 }
+DUAL = {0x22, 0x30, 0x31, 0x35, 0x36, 0x37, 0x3B, 0x3C, 0x3D, 0x63, 0x64, 0x65, 0x68, 0x93, 0x94, 0x95, 0x98}   # two controllers
 OLD_PRODUCTS = {0x01, 0x04, 0x0B, 0x0C, 0x0D, 0x0F}      # first and second generation: no raw commands
 writing = False                                          # a save is being written: don't stop now
 SYS, DEV = "/sys/class/hidraw", "/dev"
 
-RAW, SUSPEND, VERSION = 0x80, 0x03, 0x04                 # adapter requests
+RAW, SUSPEND, VERSION, SET, GET = 0x80, 0x03, 0x04, 0x01, 0x02     # adapter requests
+INTERVAL = 0x10                                          # setting: milliseconds between two looks at the controller
+chosen = None                                            # the controller to use, 1 to 4, when more than one could be meant
 POWER, BANK, ACCESS, WINDOW = 0x8000, 0xA000, 0xB000, 0xC000   # Transfer Pak addresses
 RAM_SIZES = {1: 0x800, 2: 0x2000, 3: 0x8000, 4: 0x20000, 5: 0x10000}
 BATTERY = {0x03, 0x06, 0x09, 0x0F, 0x10, 0x13, 0x1B, 0x1E, 0xFC}
@@ -55,7 +58,7 @@ class Damaged(PakError):
 
 # ---------------------------------------------------------------- the adapter
 def adapters():
-    """([(device, name, report length)], whether an old raphnet adapter is plugged in)"""
+    """([(device, name, report length, how many controllers)], whether an old raphnet adapter is plugged in)"""
     found, old = [], False
     for node in sorted(glob.glob(SYS + "/hidraw*"), key=lambda p: int(re.sub(r"\D", "", os.path.basename(p)) or 0)):
         try:
@@ -73,7 +76,7 @@ def adapters():
         except (OSError, ValueError):
             continue
         if size:
-            found.append((f"{DEV}/{os.path.basename(node)}", name[1].strip() if name else "raphnet adapter", size))
+            found.append((f"{DEV}/{os.path.basename(node)}", name[1].strip() if name else "raphnet adapter", size, 2 if product in DUAL else 1))
     return found, old
 
 
@@ -132,6 +135,15 @@ class Adapter:
 
     def version(self):
         return self.ask([VERSION])[1:].split(b"\0")[0].decode("ascii", "replace")
+
+    def interval(self):
+        answer = self.ask([GET, INTERVAL])
+        return answer[2] if len(answer) > 2 and answer[1] == INTERVAL else 0
+
+    def set_interval(self, ms):
+        self.ask([SET, INTERVAL, ms])
+        if self.interval() != ms:
+            raise PakError("The adapter didn't keep that setting.")
 
     def raw(self, port, data):
         """Send bytes to a controller. Returns its answer, empty when there is none."""
@@ -470,12 +482,12 @@ class MemoryPak(Cartridge):
 LOOSE = "The Memory Pak stopped answering. Check that it's pushed into the controller all the way."
 
 
-def find_memory(adapter):
+def find_memory(adapter, ports=(0, 1)):
     """The Memory Pak on one adapter, or a NotReady that says how far it got."""
     problem = NotReady("The adapter is there, but no N64 controller answers. Plug the controller in.")
-    for port in (0, 1):
-        answer = next((a for a in (adapter.raw(port, [0]) for _ in range(3)) if len(a) == 3 and a[0] == 5), b"")
-        if len(answer) != 3 or answer[0] != 5:
+    for port in ports:
+        answer = who(adapter, port)
+        if answer[:2] != b"\5\0":
             continue
         if not answer[2] & 1:
             problem = NotReady("The controller is there, but nothing is in its slot. Put the Memory Pak in.")
@@ -491,13 +503,18 @@ def find_memory(adapter):
 
 
 # ---------------------------------------------------------------- finding it all
-def find(adapter):
+def who(adapter, port):
+    """The answer to "who are you, and is there something in your slot?": 3 bytes, or none."""
+    return next((a for a in (adapter.raw(port, [0]) for _ in range(3)) if len(a) == 3), b"")
+
+
+def find(adapter, ports=(0, 1)):
     """The cartridge on one adapter, or a NotReady that says how far it got."""
     problem = NotReady("The adapter is there, but no N64 controller answers. Plug the controller in. "
                        "GameCube controllers have no Transfer Pak.")
-    for port in (0, 1):
-        answer = adapter.raw(port, [0])                  # "who are you, and is there something in your slot?"
-        if len(answer) != 3 or answer[0] != 5:
+    for port in ports:
+        answer = who(adapter, port)
+        if answer[:2] != b"\5\0":
             continue
         cart = Cartridge(adapter, port)
         if not answer[2] & 1:
@@ -513,35 +530,186 @@ def find(adapter):
     raise problem
 
 
+def places():
+    """Every controller port there is, counted the way the players are: [(player, device, port)]. Adapters go in Linux's order."""
+    found = [(device, port) for device in adapters()[0] for port in range(device[3] if len(device) > 3 else 2)]
+    return [(n, device, port) for n, (device, port) in enumerate(found, 1) if n <= 4]
+
+
 @contextlib.contextmanager
-def connected(find=find, needs="a Transfer Pak"):
-    """The first real cartridge found, or whatever else find looks for. While this is open, the controller itself doesn't work."""
+def paused(device):
+    """One adapter, taken over. While this is open, its controllers don't work as usual."""
+    try:
+        adapter = Adapter(*device[:3])
+    except OSError:
+        raise NotReady("The adapter is there, but it can't be opened. Unplug it and plug it in again.") from None
+    try:
+        time.sleep(.25)                                  # let the button that started this come up again
+        adapter.ask([SUSPEND, 1])
+        yield adapter
+    finally:
+        with contextlib.suppress(PakError):
+            adapter.ask([SUSPEND, 0])
+        adapter.close()
+
+
+@contextlib.contextmanager
+def connected(find=find, needs="a Transfer Pak", player=None):
+    """The first real cartridge found, or whatever else find looks for. Only in one controller, when a player is given or chosen."""
     devices, old = adapters()
     if not devices:
         raise NotReady("The raphnet adapter that's plugged in is an older model, which can't reach " + needs + "." if old else
                        "No adapter found.")
-    problem = None
-    for device in devices:
+    player, ports = player or chosen, {}
+    for n, device, port in places():
+        if player in (None, n):
+            ports.setdefault(device, []).append(port)
+    problem = NotReady(f"Controller {player} isn't there any more. Choose Look again.")
+    for device, there in ports.items():
         try:
-            adapter = Adapter(*device)
-        except OSError:
-            problem = NotReady("The adapter is there, but it can't be opened. Unplug it and plug it in again.")
-            continue
-        cart = None
-        try:
-            time.sleep(.25)                              # let the button that started this come up again
-            adapter.ask([SUSPEND, 1])
-            try:
-                cart = find(adapter)
-            except PakError as e:
-                problem = e
-                continue
-            yield cart
-            return
-        finally:
-            if cart:
-                cart.off()
-            with contextlib.suppress(PakError):
-                adapter.ask([SUSPEND, 0])
-            adapter.close()
+            with paused(device) as adapter:
+                try:
+                    cart = find(adapter, there)
+                except PakError as e:
+                    problem = e
+                    continue
+                try:
+                    yield cart
+                finally:
+                    cart.off()
+                return
+        except NotReady as e:
+            problem = e
     raise problem
+
+
+# ---------------------------------------------------------------- the adapter check
+PADS = {b"\5\0": "N64 controller", b"\2\0": "N64 mouse", b"\0\2": "N64 keyboard", b"\0\1": "N64 microphone"}
+
+
+def accessory(adapter, port):
+    """What's in an N64 controller's slot, and the cartridge if there is one: (name, Cartridge or None)"""
+    pak = Cartridge(adapter, port)
+    said = []
+    for value in (0xFE, 0x84, 0x80, 0x81):                # each kind repeats only its own number
+        pak.write_block(POWER, bytes([value]) * 32)
+        said.append(pak.read_block(POWER)[0])
+        if value == 0x84:
+            if said[0] != 0xFE and said[1] == 0x84:
+                pak.write_block(POWER, b"\xFE" * 32)
+                try:
+                    return "Transfer Pak", pak.identify() if pak.power() else None
+                except PakError:
+                    return "Transfer Pak", None
+                finally:
+                    pak.off()
+    pak.write_block(POWER, bytes(32))
+    if said[0] == 0xFE:
+        return "Memory Pak", None
+    return ("Rumble Pak" if said[2] == 0x80 else "Bio Sensor" if said[3] == 0x81 else "Memory Pak"), None
+
+
+def look():
+    """What's on every adapter: [{"player", "adapter", "version", "interval", "pad", "pak", "title", "id", "header", "chip"}]"""
+    if not adapters()[0]:
+        with connected():                                # raises what's wrong
+            pass
+    found, by = [], {}
+    for n, device, port in places():
+        by.setdefault(device, []).append((n, port))
+    for device, ports in by.items():
+        with paused(device) as adapter:
+            version = adapter.version()
+            try:
+                interval = adapter.interval()
+            except PakError:
+                interval = 0
+            for n, port in ports:
+                answer = who(adapter, port)
+                pad = "" if not answer else PADS.get(answer[:2], "GameCube controller" if answer[0] & 0x08 else "Another controller")
+                one = {"player": n, "adapter": device[1], "version": version, "interval": interval, "pad": pad, "pak": "", "title": "", "id": "",
+                       "header": b"", "chip": ""}
+                if pad == "N64 controller" and answer[2] & 1:
+                    try:
+                        one["pak"], cart = accessory(adapter, port)
+                        if cart:
+                            one.update(title=cart.title, id=cart.id, header=cart.header, chip=cart.chip or "")
+                    except PakError:
+                        one["pak"] = "Something that doesn't answer clearly"
+                found.append(one)
+    return found
+
+
+@contextlib.contextmanager
+def controller(player):
+    """(adapter, port) of one player's controller."""
+    for n, device, port in places():
+        if n == player:
+            with paused(device) as adapter:
+                yield adapter, port
+            return
+    raise NotReady(f"Controller {player} isn't there any more.")
+
+
+def buzz(player, seconds=.6):
+    """Shake a real Rumble Pak."""
+    with controller(player) as (adapter, port):
+        pak = Cartridge(adapter, port)
+        pak.write_block(POWER, b"\x80" * 32)
+        if pak.read_block(POWER)[0] != 0x80:
+            raise NotReady("There's no Rumble Pak in that controller.")
+        try:
+            pak.write_block(WINDOW, b"\1" * 32)
+            time.sleep(seconds)
+        finally:
+            for _ in range(3):
+                with contextlib.suppress(PakError):
+                    pak.write_block(WINDOW, bytes(32))
+                    break
+
+
+BUTTONS = (("A", "B", "Z", "Start", "Up", "Down", "Left", "Right"), (None, None, "L", "R", "C up", "C down", "C left", "C right"))
+
+
+def try_controller(player, seconds=10, progress=None):
+    """Watch a controller for a while: {"left", "right", "up", "down": how far the stick went, "buttons": the ones that were pressed}"""
+    far, pressed, end = {"left": 0, "right": 0, "up": 0, "down": 0}, [], time.monotonic() + seconds
+    with controller(player) as (adapter, port):
+        misses = 0
+        while time.monotonic() < end:
+            state = adapter.raw(port, [1])
+            if len(state) != 4:
+                misses += 1
+                if misses > 50:
+                    raise NotReady("The controller stopped answering.")
+                continue
+            misses = 0
+            x, y = (v - 256 if v > 127 else v for v in state[2:])
+            far = {"left": max(far["left"], -x), "right": max(far["right"], x), "up": max(far["up"], y), "down": max(far["down"], -y)}
+            for byte, names in zip(state, BUTTONS):
+                pressed += [name for i, name in enumerate(names) if name and byte >> (7 - i) & 1 and name not in pressed]
+            if progress:
+                progress(max(0, int(end - time.monotonic()) + 1))
+            time.sleep(.004)
+    return {**far, "buttons": pressed}
+
+
+def set_interval(ms):
+    """How often every adapter looks at its controllers. They keep it by themselves."""
+    devices = adapters()[0]
+    if not devices:
+        raise NotReady("No adapter found.")
+    for device in devices:
+        with paused(device) as adapter:
+            adapter.set_interval(ms)
+
+
+def wake():
+    """After a game: make sure every adapter looks at its controllers again, also when the game was cut off."""
+    for device in adapters()[0]:
+        with contextlib.suppress(PakError, OSError):
+            adapter = Adapter(*device[:3])
+            try:
+                adapter.ask([SUSPEND, 0])
+            finally:
+                adapter.close()

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Removes TPak2Game from Batocera:
+# Removes TPak2Game from Batocera or HippOS:
 #   curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/uninstall.sh | bash
 # Takes every cartridge out, puts the N64 games' settings back, and removes the
 # app, its service and its F1 entry. Game saves aren't touched. The app's own
@@ -9,6 +9,7 @@
 SYSTEM=/userdata/system
 APP=$SYSTEM/add-ons/tpak2game
 ES=$SYSTEM/configs/emulationstation
+SERVICES=batocera-services; [ -d /usr/lib/hippos ] && SERVICES=hippos-services
 
 main() {
     MENU=; [ -f "$ES/es_systems_tpak2game.cfg" ] && MENU=1
@@ -22,13 +23,14 @@ main() {
         exit 1
     fi
     if [ -f "$SYSTEM/services/tpak2game" ]; then
-        batocera-services stop tpak2game
-        batocera-services disable tpak2game
+        $SERVICES stop tpak2game
+        $SERVICES disable tpak2game
         rm -f "$SYSTEM/services/tpak2game"
     fi
+    rm -f "$ES/es_systems_tpak2game.cfg" "$ES/es_features_tpak2game.cfg"
     # everything but the user's own files
     for f in "$APP"/* "$APP/.lock"; do
-        case "${f##*/}" in state.json|backups|cartridges|real-cartridges|memory-paks) ;; *) rm -rf "$f" ;; esac
+        case "${f##*/}" in state.json|backups|cartridges|real-cartridges|memory-paks|camera) ;; *) rm -rf "$f" ;; esac
     done
     rm -f "$SYSTEM/logs/tpak2game.log" "$SYSTEM/logs/tpak2game.old"
     [ "$1" = --all ] && rm -rf "${APP:?}"
@@ -36,7 +38,7 @@ main() {
 
     echo "TPak2Game is removed."
     [ -d "$APP" ] && echo "Your backups and settings were kept in $APP. Delete that folder if you don't need them."
-    [ -n "$MENU" ] && echo "Restart Batocera once, so the game menu forgets the cartridge option."
+    [ -n "$MENU" ] && echo "Restart this computer once, so the game menu forgets the cartridge option."
     return 0
 }
 

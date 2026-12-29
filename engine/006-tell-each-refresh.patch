@@ -1,0 +1,36 @@
+diff --git a/src/api/api_export.ver b/src/api/api_export.ver
+index 289adf20..278e5434 100644
+--- a/src/api/api_export.ver
++++ b/src/api/api_export.ver
+@@ -49,6 +49,7 @@ DebugGetCPUDataPtr;
+ DebugGetState;
+ DebugMemGetMemInfo;
+ DebugMemGetPointer;
++TPakOnEachVi;
+ DebugMemGetRecompInfo;
+ DebugMemRead16;
+ DebugMemRead32;
+diff --git a/src/main/main.c b/src/main/main.c
+index 201e717d..a6380c24 100644
+--- a/src/main/main.c
++++ b/src/main/main.c
+@@ -1076,8 +1076,19 @@ static void pause_loop(void)
+ 
+ /* called on vertical interrupt.
+  * Allow the core to perform various things */
++/* TPak2Game: lets achieve.so look at the game's memory once per screen refresh, for RetroAchievements */
++static void (*l_OnEachVi)(void) = NULL;
++
++EXPORT void CALL TPakOnEachVi(void (*fn)(void))
++{
++    l_OnEachVi = fn;
++}
++
+ void new_vi(void)
+ {
++    if (l_OnEachVi != NULL)
++        l_OnEachVi();
++
+ #if defined(PROFILE)
+     timed_sections_refresh();
+ #endif
