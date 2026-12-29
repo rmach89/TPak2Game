@@ -8,9 +8,9 @@ straight back.
 
 ![The main screen](images/main.png)
 
-> **New, and tried on one real Batocera machine so far.** There, Pokémon Stadium loaded a team from a Pokémon Yellow save, and
-> the menu option and updates worked. The rest is covered by automated tests. Copy your `saves` folder somewhere safe before
-> you start.
+> **New, and tried on one real Batocera machine so far.** There, Pokémon Stadium loaded a team from a Pokémon Yellow save, GB Tower ran, and
+> the menu option and updates worked. The rest is covered by automated tests only. Copy your `saves` folder somewhere safe before you
+> start, and please [help test it](#help-test-it).
 
 > **Use your own games.** TPak2Game is for hardware and games that you own. We don't condone piracy. The app comes with no games, doesn't
 > download any, and doesn't link to any. Please don't ask for them here.
@@ -83,6 +83,33 @@ Every N64 game below can use a Transfer Pak, and the app pairs each with its Gam
 </details>
 
 This list is the app's own Game Guide. It has not been checked by playing every pair.
+
+## Accessories
+
+What this app adds to Batocera, and what works there without it. "Real" means the actual accessory, through a
+[raphnet adapter](#real-cartridges) with **Real controllers** turned on.
+
+| Accessory | Batocera by itself | With TPak2Game |
+|---|---|---|
+| **Transfer Pak**, player 1 | Only by renaming files and changing settings by hand | Pick a cartridge from a list, with one shared save |
+| **Transfer Paks**, players 2 to 4 | No | Yes, on the N64 games with several cartridges |
+| **GB Tower** in Pokémon Stadium | No | Yes, on a PC with Batocera |
+| **Transfer Pak**, real | No | Copy, write back and play live *(experimental)* |
+| **Controller Pak** (Memory Pak), emulated | Yes, one per game | Also move saves between games and files |
+| **Controller Pak**, real | No | Copy, write, and use in games *(experimental)* |
+| **Rumble Pak**, emulated | Yes, with a gamepad that vibrates | The same |
+| **Rumble Pak**, real | No | Yes *(experimental)* |
+| **Bio Sensor** (Tetris 64) | No | Yes, with a steady pretend pulse |
+| **Voice Recognition Unit** (Hey You, Pikachu!) | No | Yes, with a microphone, on a PC *(experimental)* |
+| **Game Boy Camera** photos | No | Saves them as pictures |
+| **64DD disk with a cartridge** (F-Zero X Expansion Kit) | Only by renaming files by hand | Pick the disk from a list |
+
+**Other controllers.** Many unusual ones talk to the N64 exactly as a normal controller does, so they should work wherever a real N64
+controller does. That goes for the ASCIIWHEEL 64, Hori Mini Pad 64, Tsuricon 64, The Glove by Reality Quest and the Dance Dance Revolution
+dance pad. The **Densha de Go! 64** train controller does too, but its game only looks for it in port 3. With Real controllers on, plug
+it in the second port of a dual adapter: the app puts it in port 3 for that game. Nobody has tried any of these with this app yet.
+
+**Not possible:** the Capture Cassette and the SmartMedia cartridge of Mario no Photopi. No part of the emulators here knows them.
 
 ## Use
 
@@ -157,9 +184,33 @@ You can also hold **F** on a keyboard to run the whole N64 faster.
 
 > **New in 1.3.** Tested on one real machine with Pokémon Stadium (USA) and Pokémon Yellow. Pokémon Stadium 2 hasn't been tried.
 
+### Link cable
+
+Trade and battle between two of your Game Boy games on one screen, with a controller each. Choose **Link cable** in Tools, pick two games, then
+start the pair from **Game Boy (2 Players)** in the main menu.
+
+![Pairs of games for the link cable](images/link.png)
+
+- Both games use your normal saves, and both saves are backed up each time.
+- Everyone needs a game with a save of its own. **New copy** makes one.
+- Save in both games before you quit.
+
+> **New in 1.7.** It uses TGB Dual, which comes with Batocera. The app's part is covered by automated tests; no real trade has been tried yet.
+
+### Hey You, Pikachu!
+
+This game needs its own microphone. With the American version in your library, **Accessories** in Tools has a page that lets it use your computer's microphone.
+**Try the microphone** checks yours first. Then start the game as usual, and hold the talk button while you speak.
+
+- It understands the words the game asks for at that moment, up to 256 at a time, spoken in English.
+- What you say is understood on your computer. Nothing is stored or sent.
+- It needs a PC (x86_64), and Hey You, Pikachu! mustn't be zipped.
+
+> **New in 1.7 and experimental.** It was tested with recorded computer voices through the emulator's own voice unit, not with the game itself.
+
 ### Tools
 
-Press the **left button** (or A) on the main screen.
+Press the **left button** (or A) on the main screen. The things for N64 add-ons are together under **Accessories**.
 
 - **Game Boy saves** shows what's in a Pokémon save: trainer, badges, play time, Pokémon caught and the team. Works with Red, Blue,
   Yellow, Gold, Silver and Crystal, but not the Japanese versions. You can also make a copy for someone here.
@@ -169,7 +220,11 @@ Press the **left button** (or A) on the main screen.
   which box it's in, so you can bring it over with Move Pokémon.
 - **Set the clock** is on the page of a Gold, Silver or Crystal save, for when the game thinks it's another day or time. The game asks for the
   day and time itself the next time you choose Continue.
-- **Camera photos** saves the photos of a Game Boy Camera save as pictures, in your Screenshots. **New in 1.6.**
+- **Celebi event** is on the page of a Pokémon Crystal save. It switches on the GS Ball event, which only Japan got at the time, the same way
+  Nintendo's 3DS version did. **New in 1.7.**
+- **64DD disks**, under Accessories, puts a disk with a cartridge that takes one. It shows up when there's a `.ndd` file in `roms/n64dd`. You need your own copy of
+  the 64DD's ROM, as `bios/64DD_IPL.bin`. **New in 1.7.**
+- **Camera photos**, under Accessories, saves the photos of a Game Boy Camera save as pictures, in your Screenshots. **New in 1.6.**
 - **Memory Paks**, **Real controllers** and the **Bio Sensor**: see below.
 - **Lineups**, **Move Pokémon** and **Report a problem** are here as well.
 
@@ -200,7 +255,7 @@ Many N64 games save on their own cartridge instead. Those saves aren't on a Memo
 ### Real controllers
 
 With a [raphnet adapter](#real-cartridges), N64 games in Mupen64Plus can read real N64 controllers directly, with their exact stick range and
-whatever pak is in them. Turn it on under Tools, **Real controllers**. The same page has a test for each controller and the adapter's lag setting.
+whatever pak is in them. Turn it on under Tools, **Accessories**, **Real controllers**. The same page has a test for each controller and the adapter's lag setting.
 
 ![Checking four real controllers](images/controllers.png)
 
@@ -216,14 +271,16 @@ RetroArch does achievements itself. Games that the app opens in Mupen64Plus inst
 controllers) now get them too. It uses the login and the switch in Game Settings.
 
 - You hear a sound when you earn one. What you earned is shown when you're back in the menu, not during the game.
-- **They count as casual, not hardcore.** RetroAchievements only counts hardcore from emulators it has checked. For hardcore in Pokémon
-  Stadium with one player, set **GB Tower** to **Off**, so the game opens in RetroArch.
+- **Hardcore works with one player.** When hardcore is on in Batocera, Pokémon Stadium opens in RetroArch by itself, because RetroAchievements only
+  counts hardcore from emulators it has checked. GB Tower doesn't work there. To use it anyway, set **GB Tower** to **On** in the game's Advanced
+  Game Options.
+- **In Mupen64Plus they count as casual**, also when hardcore is on: GB Tower, several players, the Bio Sensor and real controllers.
 
 > **New in 1.6.** Tested with a stand-in for the RetroAchievements site, not with a real account yet.
 
 ### Bio Sensor
 
-Tetris 64 came out only in Japan, with a clip that felt your pulse. With Tetris 64 in your library, Tools has a switch for the
+Tetris 64 came out only in Japan, with a clip that felt your pulse. With Tetris 64 in your library, **Accessories** in Tools has a switch for the
 emulator's pretend one, so you can play Bio Tetris. The pulse is always 64. It uses Mupen64Plus, and Tetris 64 has no Memory Pak
 while it's on.
 
@@ -353,6 +410,24 @@ plus the cartridge choice. The entries are in two add-on files in `/userdata/sys
 `es_systems_tpak2game.cfg` and `es_features_tpak2game.cfg`, and go away when you eject. If you have an add-on file of your own that
 replaces the N64 emulator list, the option is left out and you can still swap in the app.
 
+## Help test it
+
+The developer has one Batocera machine and only some of the hardware, so much of this app has never been tried for real. If you have any of
+these, your report helps, also when everything works:
+
+- [ ] Pokémon Stadium 2, with GB Tower and with several players
+- [ ] Mario Golf, Mario Tennis, Perfect Dark, Mickey's Speedway USA and the Japanese games
+- [ ] A trade over the link cable
+- [ ] A raphnet adapter: copying a cartridge or Memory Pak, and Real controllers
+- [ ] Unusual controllers, such as the Densha de Go! 64 train controller or The Glove
+- [ ] Hey You, Pikachu! with a microphone, and Bio Tetris
+- [ ] RetroAchievements in GB Tower
+- [ ] F-Zero X with its Expansion Kit
+- [ ] HippOS, and Batocera 42 or 43
+
+Try things with saves you can afford to lose. Then use **Report a problem** in the app, or
+[open an issue](https://github.com/rmach89/TPak2Game/issues). Say what you tried, on which system, and what happened.
+
 ## Report a problem
 
 ![Report a problem](images/report.png)
@@ -420,6 +495,9 @@ GPL-2.0-or-later, see [LICENSE](LICENSE). Written with Claude.
   this app. `engine/direct/build.sh` builds `app/direct.so`.
 - Achievements use RetroAchievements' own library, [rcheevos](https://github.com/RetroAchievements/rcheevos) (MIT).
   `engine/achieve/build.sh` builds `app/achieve.so`.
+- Hey You, Pikachu! is heard by [PocketSphinx](https://github.com/cmusphinx/pocketsphinx) and its American English sounds, by Carnegie Mellon
+  University (BSD). `engine/listen/build.sh` builds `app/listen.so` and `app/speech.zip`. What the game's sound codes mean was worked out with
+  the help of the word list in [gopher64](https://github.com/gopher64/gopher64); the list itself isn't included.
 - How the raphnet adapters and the Transfer Pak are spoken to was learned from the published source of
   [raphnet's tools](https://github.com/raphnet/gcn64tools) and [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core).
   This app has its own code for it. Please don't send questions about this app to raphnet.

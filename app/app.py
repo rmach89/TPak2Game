@@ -655,18 +655,106 @@ class App:
             items.append(("Restart the game menu", "Puts the cartridge option in the N64 game's Advanced Game Options", self.ask_restart))
         items.append(("Game Boy saves", "See what's in them, make a copy for someone, or put back an older save", self.open_saves))
         items.append(("Pokédex", "What you're still missing, and where to get it", self.open_dex))
+        items.append(("Move Pokémon", "From one Game Boy save to another. L1 or M opens it too", lambda: leave(self.open_mover)))
+        items.append(("Link cable", "Trade and battle between two Game Boy games on one screen", self.open_link))
         if g and not g["archive"] and tpak.several_players(g["path"]):
             items.append(("Lineups", f"Remember who has which cartridge in {g['name']}", lambda: self.open_lineups(g)))
-        items.append(("Memory Paks", "Move N64 saves between Memory Paks and games", self.open_paks))
-        items.append(("Camera photos", "Turn Game Boy Camera photos into pictures", self.open_camera))
-        items.append(("Real controllers", "Check the raphnet adapter, use N64 controllers directly, and lag", self.open_adapter))
-        bio = tpak.bio_game()
+        items.append(("Accessories", "Memory Paks, real N64 controllers, the Game Boy Camera and more", self.open_accessories))
+        items.append(("Report a problem", "Tell the developer what went wrong. R1 or B opens it too", lambda: leave(self.open_report)))
+        self.open_page("Tools", "", items)
+
+    def open_accessories(self):
+        """The N64's add-ons. Those for one game only show up when it's here."""
+        items = [("Memory Paks", "Move N64 saves between Memory Paks and games", self.open_paks),
+                 ("Camera photos", "Turn Game Boy Camera photos into pictures", self.open_camera),
+                 ("Real controllers", "Check the raphnet adapter, use N64 controllers directly, and lag", self.open_adapter)]
+        voice, bio = tpak.voice_game(), tpak.bio_game()
+        if voice:
+            items.append(("Hey You, Pikachu!", lambda: "Its microphone is on" if tpak.has_voice(self.state, voice) else "Talk to Pikachu with this computer's microphone",
+                          lambda: self.open_voice(voice)))
         if bio:
             items.append(("Bio Sensor", lambda: "On for Tetris 64" if tpak.has_bio(self.state, bio) else "Off. For Tetris 64's Bio Tetris mode",
                           lambda: self.ask_bio(bio)))
-        items.append(("Move Pokémon", "From one Game Boy save to another. L1 or M opens it too", lambda: leave(self.open_mover)))
-        items.append(("Report a problem", "R1 or B opens it too", lambda: leave(self.open_report)))
-        self.open_page("Tools", "", items)
+        if tpak.dd_disks():
+            items.append(("64DD disks", "Put a disk with a cartridge that takes one, such as F-Zero X", self.open_disks))
+        self.open_page("Accessories", "", items)
+
+    # ---- the link cable
+    def open_link(self):
+        if not tpak.link_possible():
+            self.tell("No link cable here", f"This {tpak.OS} doesn't have TGB Dual, the emulator with the link cable.")
+            return
+
+        def items():
+            return [("New pair", "Pick two games", lambda: self.pick_link(None))] + [
+                (p["name"], "Start it from Game Boy (2 Players) in the main menu", lambda p=p: self.ask_unlink(p)) for p in tpak.linked_pairs()]
+        self.open_page("Link Cable", "Two Game Boys side by side, with a controller each", items(), fresh=items)
+
+    def pick_link(self, first):
+        games = [x for x in self.gb if not first or x["path"] != first["path"]]
+        if not games:
+            self.tell("No Game Boy games", "Add your Game Boy games to the roms/gb and roms/gbc folders first.")
+            return
+
+        def pick(x):
+            if not first:
+                self.pick_link(x)
+                return
+            got = {}
+
+            def done():
+                self.pages = self.pages[:-2]
+                self.job(tpak.reload_menu, lambda: self.tell("The pair is ready", f"In the main menu, open Game Boy (2 Players) and start {got['name']}. Controller 1 plays "
+                         f"{first['name']} on the left, and controller 2 plays {x['name']} on the right. Save in both games before you quit. To trade between the "
+                         "older games and Gold, Silver or Crystal, use the Time Capsule in the Pokémon Center."), "Updating the game list...")
+            self.job(lambda: got.update(name=Path(tpak.link_up((first["path"], first["system"]), (x["path"], x["system"]))).stem), done, "One moment...")
+        self.open_page("Player 2's Game" if first else "Player 1's Game", f"With {first['name']}" if first else "Everyone needs a game with a save of its own", [
+            (x["name"], lambda x=x: tpak.save_line(x["path"], x["system"]) or "Game Boy" + (" Color" if x["system"] == "gbc" else ""), lambda x=x: pick(x)) for x in games])
+
+    def ask_unlink(self, p):
+        self.dialog = {"title": p["name"], "sel": 1, "options": [
+            ("Remove the pair", lambda: self.job(lambda: tpak.unlink_pair(p["path"]), lambda: self.job(tpak.reload_menu, lambda: self.say("Removed"), "Updating the game list..."), "One moment...")),
+            ("Close", None)],
+            "text": "Start it from Game Boy (2 Players) in the main menu. Removing it only takes it off that list. The games and their saves stay."}
+
+    # ---- 64DD disks
+    def open_disks(self):
+        def items():
+            return [(g["name"], lambda g=g: f"With {tpak.dd_disk_of(g['path'])}" if tpak.dd_disk_of(g["path"]) else "No disk", lambda g=g: self.pick_disk(g)) for g in tpak.dd_carts()]
+        if not items():
+            self.tell("No cartridge for a disk", "You have 64DD disks, but no cartridge that takes one, such as the Japanese F-Zero X. Disks that are whole games don't need this: start them from Nintendo 64DD.")
+            return
+        self.open_page("64DD Disks", "" if tpak.dd_bios() else "The 64DD's own ROM is missing: put yours in the bios folder as 64DD_IPL.bin", items(), fresh=items)
+
+    def pick_disk(self, g):
+        def choose(disk):
+            def done():
+                self.pages.pop()
+                self.job(tpak.reload_menu, lambda: self.say(f"Start {g['name']} from Nintendo 64DD" if disk else "The disk is out"), "Updating the game list...")
+            self.job(lambda: tpak.dd_join(g["path"], disk), done, "One moment...")
+        self.open_page(g["name"], "Pick a disk. The game with its disk is in the Nintendo 64DD list", ([("No disk", "Take it out", lambda: choose(None))] if tpak.dd_disk_of(g["path"]) else []) + [
+            (d["name"], "", lambda d=d: choose(d["path"])) for d in tpak.dd_disks()])
+
+    # ---- Hey You, Pikachu!
+    def open_voice(self, rom):
+        def change():
+            on = tpak.has_voice(self.state, rom)
+            self.job(lambda: tpak.set_voice(rom, not on), lambda: self.say(f"The microphone is {'off' if on else 'on'} for Hey You, Pikachu!"), "One moment...")
+
+        def test():
+            got = {}
+
+            def done():
+                word, loud = got["heard"]
+                self.tell("Microphone", f"It heard: {word}! The microphone works." if word else
+                          "It heard nothing. Check that the microphone isn't muted, and that it's the input in the sound settings." if loud < 120 else
+                          "It heard something, but not one of the three words. Try again, a little closer to the microphone.")
+            self.job(lambda: got.update(heard=tpak.try_microphone()), done, "Say Pikachu, Hello or Thunderbolt now...")
+
+        def items():
+            return [("The microphone: " + ("on" if tpak.has_voice(self.state, rom) else "off"), "Experimental. Opens the game in Mupen64Plus with a microphone", change),
+                    ("Try the microphone", "Say one of three words", test)]
+        self.open_page("Hey You, Pikachu!", "What you say is understood on this computer. Nothing is stored or sent", items(), fresh=items)
 
     def ask_bio(self, rom):
         on = tpak.has_bio(self.state, rom)
@@ -1001,6 +1089,8 @@ class App:
             if save.exists() and pokesave.version(x["title"], x["japan"]):
                 if tpak.has_clock(x):
                     items.append(("Set the clock", "The game asks for the time again", lambda: self.ask_clock(x)))
+                if pokesave.version(x["title"], x["japan"]) == "Crystal":
+                    items.append(("Celebi event", lambda: "On. Visit the Pokémon Center in Goldenrod City" if tpak.celebi_event(x["path"], x["system"]) else "The one that was only in Japan", lambda: self.ask_celebi(x)))
                 items.append(("Pokédex", "What's missing, and where to get it", lambda: self.open_dex(x["path"])))
         if g and self.picker["several"]:
             items.append(("Lineups", "Remember who has which cartridge", lambda: self.open_lineups(g)))
@@ -1008,6 +1098,17 @@ class App:
             items.append(("My game isn't listed", "For ROM hacks: shows all your Game Boy games", self.show_all))
         if items:
             self.open_page(x["name"] if x else "More", "", items, x and (lambda p, *box: self.draw_save(tpak.about_save(x["path"], save), *box, there=save.exists())))
+
+    def ask_celebi(self, x):
+        how = ("Go to the Pokémon Center in Goldenrod City and walk out again: you get the GS Ball at the door. Bring it to Kurt in Azalea Town, come back a day later, "
+               "and take it to the shrine in Ilex Forest.")
+        if tpak.celebi_event(x["path"], x["system"]):
+            self.tell("The Celebi event is on", how)
+            return
+        go = lambda: self.job(lambda: tpak.give_celebi(x["path"], x["system"]), lambda: self.tell("The Celebi event is on", how), "One moment...")
+        self.dialog = {"title": "Switch on the Celebi event?", "sel": 0, "options": [("Yes", go), ("Cancel", None)],
+                       "text": "Pokémon Crystal has an event for catching Celebi that was only ever switched on in Japan. Nintendo's own 3DS version switched it on for everyone who beat the "
+                               "Elite Four. This does the same in your save. The save is backed up first. Start the game fresh afterwards, not from a save state."}
 
     def ask_clock(self, x):
         go = lambda: self.job(lambda: tpak.reset_clock(x["path"], x["system"]), lambda: self.say("Continue the game to set its clock"), "One moment...")
@@ -2090,6 +2191,7 @@ class App:
                 ty = self.para({"on": "GB Tower works too: choose it inside Stadium.",
                                 "restart": "GB Tower works once you've restarted the game menu.",
                                 "off": "GB Tower is turned off in Advanced Game Options.",
+                                "hardcore": "Off while hardcore achievements are on, because those need RetroArch.",
                                 "no": "Don't use GB Tower: this device can't run it. Play from the Game Boy menu."}[how], tx, ty, tw, 13,
                                INK if how == "on" else ORANGE)
             n = len(tpak.loaded_carts(link))

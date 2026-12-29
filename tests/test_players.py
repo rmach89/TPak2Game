@@ -185,3 +185,8 @@ def test_engine_only_where_it_can(e,monkeypatch):
     monkeypatch.delenv('TPAK_ENGINE_LOADS'); t.engine_loads.cache_clear(); (t.HOME/'engine-core.so').write_bytes(b'broken'); assert not t.engine_loads(); t.engine_loads.cache_clear()
 def test_engine_with_state_from_retroarch(e):
     t=e; setup(t,1); _,a,seen=start(t,extra=' -state_file /x/y.state1'); assert 'libretro' in a and '-state_file' in a and seen is None
+def test_hardcore_goes_to_retroarch(e):
+    t=e; U=t.U; setup(t,1); t.menu_on(True); assert t.tower(U/ST)=='on' and 'value="on"' in t.esmenu.FEATURES.read_text()
+    t.conf_edit({'global.retroachievements':'1','global.retroachievements.username':'r','global.retroachievements.token':'t'}); assert t.tower(U/ST)=='on'
+    t.conf_edit({'global.retroachievements.hardcore':'1'}); assert t.tower(U/ST)=='hardcore'; _,a,seen=start(t); assert 'libretro' in a and seen is None
+    t.conf_edit({t.tower_key(U/ST):'on'}); assert t.tower(U/ST)=='on'; t.conf_edit({t.tower_key(U/ST):None,'global.retroachievements':'0'}); assert t.tower(U/ST)=='on'

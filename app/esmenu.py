@@ -21,7 +21,7 @@ SYSTEMS, FEATURES = USER / "es_systems_tpak2game.cfg", USER / "es_features_tpak2
 EMULATOR, BASE = ("retroarch", "mupen64plus_next") if hippos.ON else ("libretro", "mupen64plus-next")
 OPTION = "tpak_cartridge"
 TOWER = "tpak_tower"            # which emulator plays Pokemon Stadium
-OFF = "off"
+OFF, ON = "off", "on"
 NOTHING = "none"                # the choice that takes player 2, 3 or 4's cartridge out
 
 
@@ -142,7 +142,8 @@ def build(games, several=(), app=None, towers=()):
             parent.insert(player - 1, other)
         if path in towers:
             tower = ET.Element("feature", name="GB TOWER", value=TOWER, order="-95", group="TRANSFER PAK",
-                               description="Turn off if Stadium is slow. One player then uses RetroArch, where GB Tower doesn't work.")
+                               description="Off: one player uses RetroArch, for a slow PC. Auto: off while hardcore achievements are on.")
+            ET.SubElement(tower, "choice", name="ON", value=ON)
             ET.SubElement(tower, "choice", name="OFF", value=OFF)
             parent.insert(4 if path in several else 1, tower)
         options.append(core)
@@ -152,7 +153,7 @@ def build(games, several=(), app=None, towers=()):
     if hippos.ON:                                               # every game goes through the app: see hippos.py
         ET.SubElement(system, "command").text = first + " ".join(n64.findtext("command").split())
         for other in _parse("es_systems.cfg").iter("system"):
-            if (other.findtext("name") or "").strip() in ("gb", "gbc") and other.findtext("command"):
+            if (other.findtext("name") or "").strip() in ("gb", "gbc", "gb2players") and other.findtext("command"):
                 node = ET.SubElement(systems, "system")
                 ET.SubElement(node, "name").text = other.findtext("name").strip()
                 ET.SubElement(node, "command").text = first + " ".join(other.findtext("command").split())

@@ -21,6 +21,8 @@ NAME = "HippOS" if ON else "Batocera"
 EMULATORS = Path(os.environ.get("TPAK_EMULATORS", "/opt/emulators"))
 MUPEN = EMULATORS / "mupen64plus"
 SETTINGS = Path(os.environ.get("TPAK_RUN", "/tmp/tpak2game") + "-hippos")
+LINK_OPTIONS = {"tgbdual_gblink_enable": "enabled", "tgbdual_single_screen_mp": "both players", "tgbdual_screen_placement": "left-right",
+                "tgbdual_audio_output": "Game Boy #1", "tgbdual_switch_screens": "normal"}
 NOT_POSSIBLE = 97                                              # this program's exit code when HippOS's launcher can't be used
 
 
@@ -161,6 +163,10 @@ def main():
             return shared._run_game_command(ctx, [str(tpak.BIN), *args], env).returncode
 
         register(Emulator("tpak2game", play, hotkeys="mupen64plus", netplay_upnp=False))
+        if os.environ.get("TPAK_LINK"):                        # two linked Game Boys: RetroArch gets both games
+            import emulatorlauncher_retroarch as retroarch
+            run, games = retroarch._run_game_command, os.environ["TPAK_LINK"].split("\n")
+            retroarch._run_game_command = lambda ctx, cmd, env, *rest: run(ctx, [*cmd[:-1], games[0], "--subsystem", "gb_link_2p", games[1]], env, *rest)
     except Exception as e:
         print(f"TPak2Game: {e!r}", file=sys.stderr)
         return NOT_POSSIBLE

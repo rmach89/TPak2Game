@@ -54,18 +54,66 @@ index 30a2dd2..7ecf535 100644
  
  	} while (n==0);
 diff --git a/src/plugin_back.c b/src/plugin_back.c
-index 7f81440..fe7fde3 100644
+index 7f81440..c64c07b 100644
 --- a/src/plugin_back.c
 +++ b/src/plugin_back.c
-@@ -35,6 +35,7 @@
+@@ -34,7 +34,9 @@
+  */
  
  #include <stdio.h>
++#include <stdlib.h>
  #include <string.h>
 +#include <time.h>
  #include "plugin_back.h"
  #include "gcn64.h"
  #include "gcn64lib.h"
-@@ -296,6 +297,49 @@ int pb_controllerCommand(int Control, unsigned char *Command)
+@@ -128,6 +130,37 @@ int pb_shutdown(void)
+ 	return 0;
+ }
+ 
++/* TPak2Game: TPAK_PORTS says which N64 port each controller goes in, such as "13" for the first and the third.
++ * Densha de Go! 64 wants its train controller in port 3, and a dual adapter alone only gets to port 2. */
++static void pb_choosePorts(void)
++{
++	const char *ports = getenv("TPAK_PORTS");
++	struct rawChannel found[MAX_CHANNELS];
++	int i, port, n = g_n_channels, last = 0;
++
++	if (!ports || (int)strlen(ports) != n)
++		return;
++	for (i=0; i<n; i++) {
++		if (ports[i] < '1' || ports[i] > '4' || strchr(ports + i + 1, ports[i]))
++			return;
++	}
++	memcpy(found, g_channels, sizeof(found));
++	memset(g_channels, 0, sizeof(g_channels));
++	for (i=0; i<n; i++) {
++		port = ports[i] - '1';
++		g_channels[port] = found[i];
++		if (port + 1 > last)
++			last = port + 1;
++		DebugMessage(PB_MSG_INFO, "Channel %d is in port %d", i, port + 1);
++	}
++	g_n_channels = last;
++}
++
++int pb_hasController(int Control)
++{
++	return Control >= 0 && Control < g_n_channels && g_channels[Control].adapter;
++}
++
+ /**
+  * \return The number of channels available.
+  */
+@@ -198,6 +231,7 @@ int pb_scanControllers(void)
+ 			g_n_channels++;
+ 		}
+ 	}
++	pb_choosePorts();
+ 
+ 	return g_n_channels;
+ }
+@@ -296,6 +330,49 @@ int pb_controllerCommand(int Control, unsigned char *Command)
  	return 0;
  }
  
@@ -115,7 +163,7 @@ index 7f81440..fe7fde3 100644
  static int pb_performIo(void)
  {
  	struct adapter *adap;
-@@ -339,6 +383,7 @@ static int pb_performIo(void)
+@@ -339,6 +416,7 @@ static int pb_performIo(void)
  				// in PIFram, the read length is one byte before the tx data. A rare
  				// occasion to use a negative array index ;)
  				biops[i].tx_data[-1] = biops[i].rx_len;
@@ -123,7 +171,7 @@ index 7f81440..fe7fde3 100644
  
  #ifdef TRACE_BLOCK_IO
  				if (EXTENSION_RW_ONLY && (!op_was_extio[i])) // Read
-@@ -356,8 +401,9 @@ static int pb_performIo(void)
+@@ -356,8 +434,9 @@ static int pb_performIo(void)
  #endif
  			}
  		} else {
@@ -135,20 +183,30 @@ index 7f81440..fe7fde3 100644
  		}
  
  		adap->n_ops = 0;
+@@ -369,7 +448,7 @@ static int pb_performIo(void)
+ 
+ static int pb_commandIsValid(int Control, unsigned char *Command)
+ {
+-	if (Control < 0 || Control >= g_n_channels) {
++	if (!pb_hasController(Control)) {
+ 		DebugMessage(PB_MSG_WARNING, "pb_readController called with Control=%d", Control);
+ 		return 0;
+ 	}
 diff --git a/src/plugin_back.h b/src/plugin_back.h
-index d2aa859..485d85c 100644
+index d2aa859..5dc70de 100644
 --- a/src/plugin_back.h
 +++ b/src/plugin_back.h
-@@ -12,6 +12,7 @@ typedef void (*pb_debugFunc)(int level, const char *message, ...);
+@@ -12,6 +12,8 @@ typedef void (*pb_debugFunc)(int level, const char *message, ...);
  
  int pb_init(pb_debugFunc debugFn);
  int pb_shutdown(void);
 +void pb_onQuit(void (*fn)(void)); // TPak2Game: what L + Z + Start does
++int pb_hasController(int Control);
  int pb_scanControllers(void);
  int pb_readController(int Control, unsigned char *Command);
  int pb_controllerCommand(int Control, unsigned char *Command);
 diff --git a/src/plugin_front.c b/src/plugin_front.c
-index 28bbac7..421e7d5 100644
+index 28bbac7..62a9731 100644
 --- a/src/plugin_front.c
 +++ b/src/plugin_front.c
 @@ -43,6 +43,7 @@
@@ -182,6 +240,15 @@ index 28bbac7..421e7d5 100644
  	pb_init(DebugMessage);
  
      l_PluginInit = 1;
+@@ -250,7 +260,7 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
+ 	for (i=0; i<MAX_CONTROLLERS; i++) {
+ 		adap_port = EMU_2_ADAP_PORT(i);
+ 
+-		if (adap_port < n_controllers) {
++		if (pb_hasController(adap_port)) {
+ 			ControlInfo.Controls[i].RawData = 1;
+ 
+ 			/* Setting this is currently required or we
 @@ -262,7 +272,7 @@ EXPORT void CALL InitiateControllers(CONTROL_INFO ControlInfo)
  		}
  	}

@@ -1080,6 +1080,28 @@ def reset_clock(rom, system):
     log(f"clock of {rom} will be asked for")
 
 
+def celebi_event(rom, system):
+    """Whether a Crystal save has the Celebi event switched on."""
+    try:
+        return save_file(rom, system).read_bytes()[0x3E3C] == 0x0B
+    except (OSError, IndexError):
+        return False
+
+
+def give_celebi(rom, system):
+    """Switch on the GS Ball event in Pokemon Crystal, as Nintendo's own re-release did in the save."""
+    not_playing("switch on the event")
+    data = bytearray(save_file(rom, system).read_bytes())
+    if not about_save(rom, save_file(rom, system)):
+        raise PakError("This save can't be read, so it was left alone.")
+    data[0x3E3C] = data[0x3E44] = 0x0B                         # sGSBallFlag and its backup: GS_BALL_AVAILABLE
+    with locked():
+        state = load_state()
+        use_save(state, str(rom), system, bytes(data), "the Celebi event")
+        save_state(state)
+    log(f"Celebi event on in {rom}")
+
+
 # ---------------------------------------------------------------- lineups: who has which cartridge
 def lineup_now(n64):
     """The cartridges that are in now, the way a lineup keeps them."""
@@ -1148,11 +1170,12 @@ def eject_all():
             eject(n64)
         except (PakError, OSError) as e:
             log(f"eject {n64}: {e!r}")
-    for rom in list(load_state().get("bio", {})):
-        try:
-            set_bio(rom, False)
-        except (PakError, OSError) as e:
-            log(f"Bio Sensor {rom}: {e!r}")
+    for kind, off in (("bio", set_bio), ("voice", set_voice)):
+        for rom in list(load_state().get(kind, {})):
+            try:
+                off(rom, False)
+            except (PakError, OSError) as e:
+                log(f"{kind} {rom}: {e!r}")
     left = list(load_state()["links"])
     print(f"Took {'all' if not left else 'most'} Game Boy cartridges out of the N64 games.")
     return not left
@@ -1288,11 +1311,14 @@ def tower_key(n64):
 
 
 def tower(n64):
-    """"on", "off" (someone chose RetroArch), "restart" (after the game menu restarts) or "no"."""
+    """"on", "off" (someone chose RetroArch), "hardcore", "restart" (after the game menu restarts) or "no"."""
     if not has_tower(n64):
         return "no"
-    if conf_get(tower_key(n64)) == esmenu.OFF:
+    chosen = conf_get(tower_key(n64))
+    if chosen == esmenu.OFF:
         return "off"
+    if chosen != esmenu.ON and achievements_wanted(n64) and (setting(n64, "retroachievements.hardcore") or "0").lower() in ("1", "true", "on", "yes"):
+        return "hardcore"                                       # which only counts in an emulator that the site has checked: RetroArch
     return "on" if conf_get(conf_keys(n64)["core"]) == esmenu.core_name(n64) else "restart"
 
 
@@ -1550,7 +1576,7 @@ def launch_on_hippos(command, several):
     try:
         state, own = load_state(), False
         if system == "n64":
-            own = several or Path(rom).suffix.lower() not in ARCHIVES and can_step_in() and (has_bio(state, rom) or has_direct(state, rom))
+            own = several or Path(rom).suffix.lower() not in ARCHIVES and can_step_in() and (has_bio(state, rom) or has_voice(state, rom) or has_direct(state, rom))
         if own:
             env = {**os.environ, "TPAK_ROM": rom}
             code = subprocess.run([sys.executable, str(HERE / "hippos.py"), *with_emulator(command, "tpak2game", "tpak2game")[1:]], env=env, check=False).returncode
@@ -1558,6 +1584,11 @@ def launch_on_hippos(command, several):
             if code != hippos.NOT_POSSIBLE:
                 return code if 0 <= code < 256 else 1
             log("HippOS's launcher works differently now, so this game opened without the app's changes")
+        if system == LINKED:
+            env = {**os.environ, "TPAK_LINK": "\n".join(str(hippos.real_place(g)) for g, _ in link_games(rom))}
+            with hippos.core_options(hippos.LINK_OPTIONS, USERDATA / "system/configs"):
+                code = subprocess.run([sys.executable, str(HERE / "hippos.py"), *command[1:]], env=env, check=False).returncode
+            return code if 0 <= code < 256 else 1
         paks = {f"mupen64plus-pak{n}": setting(rom, f"mupen64plus-pak{n}") for n in range(1, 5)} if system == "n64" else {}
         with hippos.core_options({k: v for k, v in paks.items() if v}, USERDATA / "system/configs"):
             code = subprocess.run(command, check=False).returncode
@@ -1623,6 +1654,8 @@ def several_args(args, rom):
             args = with_cartridges(args, n64, {p: c for p, c in carts_in(link).items() if p in link["playing"]["players"]},
                                    link["playing"].get("engine"))
         args = with_achievements(args, rom)
+        if has_voice(state, rom):
+            args = with_voice(args)
     except Exception as e:
         log(f"several players: {e!r}")
     return args
@@ -1680,6 +1713,257 @@ def with_cartridges(args, n64, carts, engine=False):
     with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
         cfg.write(f)
     return args
+
+
+# ---------------------------------------------------------------- the link cable
+# Batocera has a system for two linked Game Boys, which plays two different games when a small text file names them. The app
+# writes that file. Batocera keeps separate saves for these; here they're links to the games' own, so there's still one save.
+LINKED = "gb2players"
+
+
+def link_name(a, b):
+    return f"{label(a)} + {label(b)}"
+
+
+def link_games(path):
+    """[(rom, system)] that a pair's file names."""
+    games = []
+    with contextlib.suppress(OSError):
+        for line in Path(path).read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+            system, _, name = line.strip().partition(":")
+            if system.lower() in ("gb", "gbc") and name:
+                games.append((str(ROMS / system.lower() / name), system.lower()))
+    return games
+
+
+def linked_pairs():
+    """The pairs here: [{"path", "name", "games"}]"""
+    folder = ROMS / LINKED
+    pairs = [{"path": str(p), "name": p.stem, "games": link_games(p)} for p in (sorted(folder.glob("*.gb2")) if folder.is_dir() else ())]
+    return [p for p in pairs if len(p["games"]) == 2]
+
+
+def link_possible():
+    if hippos.ON:
+        return bool(hippos.core_file("tgbdual")) and esmenu.available()
+    return (LIBRETRO / "tgbdual_libretro.so").exists()
+
+
+def link_keys(path):
+    name = Path(path).name.replace("=", "").replace("#", "")
+    return {o: f'{LINKED}["{name}"].{o}' for o in ("autosave", "sync_saves")}
+
+
+def link_up(a, b):
+    """Make a pair of two (rom, system). Returns its file."""
+    if not link_possible():
+        raise PakError(f"This {OS} doesn't have TGB Dual, the emulator with the link cable.")
+    if save_file(*a) == save_file(*b):
+        raise PakError("Both players need a game of their own, because two games can't share one save. Make a copy first, with New copy.")
+    for rom, _ in (a, b):
+        ready_cart(rom)
+    folder = ROMS / LINKED
+    path = folder / (re.sub(r'[/\\:*?"<>|]', "", link_name(a[0], b[0])) + ".gb2")
+    folder.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, "".join(f"{system}:{Path(rom).relative_to(ROMS / system)}\n" for rom, system in (a, b)).encode("utf-8", "surrogateescape"))
+    one = share_saves((a, b))
+    conf_edit({link_keys(path)["autosave"]: "0", link_keys(path)["sync_saves"]: None if one else "1"})
+    log(f"link cable: {path} ({'one save' if one else 'copied saves'})")
+    return str(path)
+
+
+def share_saves(games):
+    """Make the link cable use the games' own saves. False on a drive without symlinks, where Batocera copies them itself."""
+    for rom, system in games:
+        mine, side = save_file(rom, system), SAVES / LINKED / f"{Path(rom).stem}.srm"
+        side.parent.mkdir(parents=True, exist_ok=True)
+        if side.is_symlink() and os.readlink(side) == str(mine):
+            continue
+        if side.is_file() and not side.is_symlink():            # made by link play without this app
+            backup(side, f"replaced/{side.stem}", "(from link play)")
+        if side.is_symlink() or side.exists():
+            side.unlink()
+        try:
+            os.symlink(mine, side)
+        except OSError:
+            return False
+    return True
+
+
+def unlink_pair(path):
+    if Path(path).parent == ROMS / LINKED and Path(path).suffix == ".gb2":
+        Path(path).unlink(missing_ok=True)
+        conf_edit(dict.fromkeys(link_keys(path).values()))
+        log(f"link cable: removed {path}")
+
+
+def link_hook(event, state, rom):
+    """Around link play: back both saves up first. Afterwards no old save state may undo what was traded."""
+    for gb, system in link_games(rom):
+        save = save_file(gb, system)
+        now, key = digest(save), f"{system}/{Path(gb).name}"
+        if event == "gameStart":
+            backup(save, f"{system}/{save.stem}")
+            state.setdefault("link_start", {})[key] = now
+        elif state.get("link_start", {}).pop(key, now) != now:
+            park_auto_state(system, gb, "save changed on the link cable")
+            for n64, link in state["links"].items():
+                if any(os.path.realpath(c["gb"]) == os.path.realpath(gb) for c in carts_in(link).values()):
+                    park_auto_state("n64", n64, "save changed on the link cable")
+
+
+# ---------------------------------------------------------------- 64DD disks for cartridges
+# A cartridge such as F-Zero X takes a disk too. RetroArch loads both when the disk is named after the cartridge, and wants the
+# drive's own ROM under another name than Batocera's other emulators do. The app arranges the names, with links where it can.
+DD = "n64dd"
+DD_BIOS = ("8d3d9f294b6e174bc7b1d2fd1c727530",)
+DD_NAMES = ("64DD_IPL.bin", "Mupen64plus/IPL.n64")
+
+
+def dd_bios():
+    """The 64DD's own ROM, under either name, or None."""
+    for name in DD_NAMES:
+        path = USERDATA / "bios" / name
+        if path.is_file() and hashlib.md5(path.read_bytes()).hexdigest() in DD_BIOS:
+            return path
+    return None
+
+
+def dd_disks():
+    """Disks that aren't in a cartridge's name: [{"path", "name"}]"""
+    return [{"path": str(p), "name": p.stem} for p in walk(ROMS / DD, (".ndd",)) if Path(p.stem).suffix.lower() not in N64_EXTS]
+
+
+def dd_carts():
+    """Cartridges that say they can take a disk: the first letter of their code is a C."""
+    found = {}
+    for path in [*walk(ROMS / "n64", N64_EXTS), *walk(ROMS / DD, N64_EXTS)]:
+        info = n64_header(path)
+        if info and info["code"][:1] == "C":
+            found.setdefault(Path(path).name, {"path": str(path), "name": nice(path)})
+    return sorted(found.values(), key=lambda g: norm(g["name"]))
+
+
+def dd_disk_of(cart):
+    """The disk that's in a cartridge game now, or None."""
+    side = ROMS / DD / f"{Path(cart).name}.ndd"
+    return Path(os.readlink(side)).stem if side.is_symlink() else "A disk" if side.exists() else None
+
+
+def dd_join(cart, disk):
+    """Put a disk with a cartridge. disk None takes it out."""
+    cart, folder = Path(cart), ROMS / DD
+    game, side = folder / cart.name, folder / f"{cart.name}.ndd"
+    keys = {o: f'{DD}["{cart.name.replace("=", "").replace("#", "")}"].{o}' for o in ("emulator", "core")}
+    if disk is None:
+        if side.is_symlink():
+            side.unlink()
+            if game.is_symlink():
+                game.unlink()
+        elif side.exists():
+            raise PakError("This drive can't hold links, so the disk is a copy. Delete it in the roms/n64dd folder yourself.")
+        conf_edit(dict.fromkeys(keys.values()))
+        log(f"64DD: took the disk out of {cart}")
+        return
+    bios = dd_bios()
+    if not bios:
+        raise PakError("The 64DD's own ROM is missing. Put yours in the bios folder as 64DD_IPL.bin, then try again.")
+    for name in DD_NAMES:
+        there = USERDATA / "bios" / name
+        if not there.exists():
+            there.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(bios, there)
+    if side.is_file() and not side.is_symlink():
+        raise PakError("There already is a disk with this cartridge's name in roms/n64dd.")
+    for link, target in ((game, cart), (side, Path(disk))):
+        if link == target or link.is_symlink() and os.readlink(link) == str(target):
+            continue
+        if link.is_symlink():
+            link.unlink()
+        if not link.exists():
+            try:
+                os.symlink(target, link)
+            except OSError:
+                shutil.copy(target, link)
+    conf_edit({keys["emulator"]: esmenu.EMULATOR, keys["core"]: esmenu.BASE})
+    log(f"64DD: {disk} is in {cart}")
+
+
+# ---------------------------------------------------------------- Hey You, Pikachu!
+# The game needs its microphone, the Voice Recognition Unit. Batocera's emulators have none. The core has the unit's side of it,
+# and listen.so has the hearing: see engine/listen.
+VOICE_CRC = "D3F10E5D052EA579"
+LISTEN, SPEECH = HERE / "listen.so", HERE / "speech.zip"
+HEARD = Path(os.environ.get("TPAK_RUN", "/tmp/tpak2game") + "-heard.txt")
+TRY_WORDS = (("Pikachu", "P IY K AH CH UW"), ("Hello", "HH AH L OW"), ("Thunderbolt", "TH AH N D ER B OW L T"))
+
+
+def voice_game():
+    """The path of Hey You, Pikachu!, if it's here."""
+    return game_with(VOICE_CRC)
+
+
+@functools.lru_cache(None)
+def listen_loads():
+    if os.environ.get("TPAK_ENGINE_LOADS"):
+        return os.environ["TPAK_ENGINE_LOADS"] == "yes"
+    if os.uname().machine != "x86_64" or not LISTEN.is_file() or not SPEECH.is_file():
+        return False
+    return subprocess.run([sys.executable, "-c", "import ctypes, sys; ctypes.CDLL(sys.argv[1], mode=2)", str(LISTEN)], capture_output=True, check=False).returncode == 0
+
+
+def has_voice(state, rom):
+    return any(os.path.realpath(rom) == os.path.realpath(x) for x in state.get("voice", {}))
+
+
+def set_voice(rom, on):
+    if on and not (listen_loads() and engine_loads()):
+        raise PakError("The voice unit only works on a PC.")
+    take_over("voice", rom, on, "Hey You, Pikachu!")
+    log(f"voice unit {'on' if on else 'off'} for {rom}")
+
+
+def unpack_speech(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(SPEECH) as z:
+        z.extractall(folder)
+    return folder
+
+
+def with_voice(args):
+    """The emulator's arguments with the voice unit in port 4."""
+    args = own_core(args)
+    pads, args = input_of(args)
+    HEARD.unlink(missing_ok=True)
+    settings = {"input": pads, "model": unpack_speech(RUN / "speech"), "log": HEARD}
+    path = RUN / "listen.txt"
+    path.write_bytes(b"".join(k.encode() + b"=" + os.fsencode(str(v)) + b"\n" for k, v in settings.items()))
+    os.environ["TPAK_LISTEN"] = str(path)
+    return ["--input", str(LISTEN), *args]
+
+
+def try_microphone():
+    """Listen once: (the word that was heard or None, how loud it got). Another process does it, with the sound system to itself."""
+    if not listen_loads():
+        raise PakError("The voice unit only works on a PC.")
+    code = """if 1:
+        import ctypes, sys
+        sdl = ctypes.CDLL("libSDL2-2.0.so.0", mode=ctypes.RTLD_GLOBAL)
+        sdl.SDL_Init(0)
+        loud = ctypes.c_int()
+        print(ctypes.CDLL(sys.argv[1]).TryMicrophone(*(a.encode() for a in sys.argv[2:5]), ctypes.byref(loud)), loud.value)"""
+    with tempfile.TemporaryDirectory() as folder:
+        heard = Path(folder) / "heard.txt"
+        try:
+            ran = subprocess.run([sys.executable, "-c", code, str(LISTEN), str(unpack_speech(Path(folder) / "speech")), str(heard), "\n".join(s for _, s in TRY_WORDS)],
+                                 capture_output=True, text=True, timeout=20, check=False)
+            word, loud = map(int, ran.stdout.split()[-2:])
+        except (subprocess.TimeoutExpired, ValueError):
+            raise PakError("The microphone couldn't be tried on this computer.") from None
+        if word == -2:
+            log("microphone: " + (heard.read_text().strip() if heard.exists() else "nothing"))
+            raise PakError("No microphone was found. Plug one in, and pick it as the input in the sound settings.")
+    return TRY_WORDS[word][0] if word >= 0 else None, loud
 
 
 # ---------------------------------------------------------------- Memory Paks
@@ -1942,42 +2226,52 @@ BIO_CORE = "glide64mk2"
 CANT_STEP_IN = "The app can't step in when a game starts " + ("on this computer" if hippos.ON else "from this kind of drive") + ", so this can't be used here."
 
 
-def bio_game():
-    """The path of Tetris 64, if it's here."""
+def game_with(crc):
+    """The path of the N64 game with this checksum in its header, if it's here."""
     for path in walk(ROMS / "n64", N64_EXTS + ARCHIVES):
         info = n64_header(path)
-        if info and info["crc"] == BIO_CRC:
+        if info and info["crc"] == crc:
             return str(path)
     return None
 
 
+def bio_game():
+    """The path of Tetris 64, if it's here."""
+    return game_with(BIO_CRC)
+
+
 def set_bio(rom, on):
     """Switch the pretend Bio Sensor on or off."""
-    not_playing("change the Bio Sensor")
+    take_over("bio", rom, on, "Tetris 64")
+    log(f"Bio Sensor {'on' if on else 'off'} for {rom}")
+
+
+def take_over(kind, rom, on, name):
+    """Have the app start a game in Mupen64Plus itself, or stop doing that. state[kind] remembers which emulator it had."""
+    not_playing("change this")
     if on and Path(rom).suffix.lower() in ARCHIVES:
-        raise PakError("This only works when Tetris 64 isn't zipped. Unzip it in the roms/n64 folder, update the game list, and try again.")
+        raise PakError(f"This only works when {name} isn't zipped. Unzip it in the roms/n64 folder, update the game list, and try again.")
     if on and not (BIN.exists() or REAL_BIN.exists()):
-        raise PakError(f"This {OS} doesn't have Mupen64Plus, the emulator with the Bio Sensor.")
+        raise PakError(f"This {OS} doesn't have Mupen64Plus, the emulator that can do this.")
     if on and not hooks_work():
         raise PakError(CANT_STEP_IN)
-    name = Path(rom).name.replace("=", "").replace("#", "")
-    keys = [f'n64["{name}"].{option}' for option in ("emulator", "core")]
+    conf_name = Path(rom).name.replace("=", "").replace("#", "")
+    keys = [f'n64["{conf_name}"].{option}' for option in ("emulator", "core")]
     with locked():
         state = load_state()
-        bio = state.setdefault("bio", {})
-        if on and str(rom) not in bio:
-            bio[str(rom)] = {}
+        games = state.setdefault(kind, {})
+        if on and str(rom) not in games:
+            games[str(rom)] = {}
             if not hippos.ON and (setting(rom, "emulator") or esmenu.usual_emulator()) != "mupen64plus":
-                bio[str(rom)] = {"previous": list(conf_edit(dict(zip(keys, ("mupen64plus", BIO_CORE)))).values())}
+                games[str(rom)] = {"previous": list(conf_edit(dict(zip(keys, ("mupen64plus", BIO_CORE)))).values())}
                 state["restart"] = time.time()
-        elif not on and str(rom) in bio:
-            old = bio.pop(str(rom)).get("previous")
+        elif not on and str(rom) in games:
+            old = games.pop(str(rom)).get("previous")
             if old and conf_get(keys[0]) == "mupen64plus":
                 conf_edit(dict(zip(keys, old)))
                 state["restart"] = time.time()
             helper_off()
         save_state(state)
-    log(f"Bio Sensor {'on' if on else 'off'} for {rom}")
 
 
 def can_step_in():
@@ -2014,12 +2308,9 @@ def chime(path):
     path.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(wave)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(wave)) + wave)
 
 
-def with_achievements(args, rom):
-    """The emulator's arguments with achievements added, or as they were when that can't be done."""
-    login = achievements_wanted(rom)
-    if not login or not ACHIEVE.is_file() or not engine_loads():
-        return args
-    if str(ENGINE) not in args:                                # only the app's own core tells about every screen refresh
+def own_core(args):
+    """The arguments with the app's own emulator core, and the rest as Batocera has it. RUN exists afterwards."""
+    if str(ENGINE) not in args:
         at = args.index("--configdir") + 1
         cfg = read_settings(Path(args[at]))
         if not cfg.has_section("Core"):
@@ -2030,12 +2321,24 @@ def with_achievements(args, rom):
         args = with_engine([*args[:at], str(RUN), *args[at + 1:]], cfg, tower=False)
         with open(RUN / "mupen64plus.cfg", "w", encoding="latin-1") as f:
             cfg.write(f)
-    pads = PLUGINS / "mupen64plus-input-sdl.so"
-    if "--input" in args:
-        at = args.index("--input")
-        pads = args[at + 1]
-        args = [*args[:at], *args[at + 2:]]
     RUN.mkdir(parents=True, exist_ok=True)
+    return args
+
+
+def input_of(args):
+    """(the plugin that reads the controllers, the arguments without it)"""
+    if "--input" not in args:
+        return PLUGINS / "mupen64plus-input-sdl.so", args
+    at = args.index("--input")
+    return args[at + 1], [*args[:at], *args[at + 2:]]
+
+
+def with_achievements(args, rom):
+    """The emulator's arguments with achievements added, or as they were when that can't be done."""
+    login = achievements_wanted(rom)
+    if not login or not ACHIEVE.is_file() or not engine_loads():
+        return args
+    pads, args = input_of(own_core(args))                      # only the app's own core tells about every screen refresh
     chime(RUN / "achievement.wav")
     EARNED.unlink(missing_ok=True)
     settings = {"input": pads, "rom": rom, "user": login[0], "token": login[1], "agent": f"TPak2Game/{version() or '0.0.0'} (Linux) Mupen64Plus/2.6.0",
@@ -2098,8 +2401,14 @@ def has_direct(state, rom):
         and bool(realpak.adapters()[0]) and direct_loads()
 
 
+TRAIN_CRCS = {"17C54A614A83F2E7", "CF1388792A6144CB", "68D128AE67D60F21"}     # Densha de Go! 64, whose train controller goes in port 3
+
+
 def with_direct(args, rom):
     """The emulator's arguments with raphnet's plugin. Pokemon Stadium also gets the emulator core that can run it."""
+    ports = sum(a[3] for a in realpak.adapters()[0])
+    if (n64_header(rom) or {}).get("crc") in TRAIN_CRCS and ports == 2:
+        os.environ["TPAK_PORTS"] = "13"                        # a dual adapter's second port is the N64's third
     args = ["--input", str(DIRECT), *args]
     if n64_game(rom)["rule"] in TOWER_RULES and engine_loads() and (not hippos.ON or ENGINE_VIDEO.exists()):
         at = args.index("--configdir") + 1
@@ -2182,12 +2491,16 @@ def swap_chosen(state, n64, link):
 
 
 def hook(event, system, emulator="", core="", rom=""):
-    if system not in ("n64", "gb", "gbc") or event not in ("gameStart", "gameStop"):
+    if system not in ("n64", "gb", "gbc", LINKED) or event not in ("gameStart", "gameStop"):
         return
     with locked():
         state = load_state()
+        if system == LINKED:
+            link_hook(event, state, rom)
+            save_state(state)
+            return
         if system == "n64" and (event == "gameStop" and state.pop("stepped_in", None) or
-                                emulator == "mupen64plus" and event == "gameStart" and (has_bio(state, rom) or has_direct(state, rom))):
+                                emulator == "mupen64plus" and event == "gameStart" and (has_bio(state, rom) or has_voice(state, rom) or has_direct(state, rom))):
             try:
                 if event == "gameStop":
                     helper_off()
@@ -2199,6 +2512,9 @@ def hook(event, system, emulator="", core="", rom=""):
                 log(f"stepping in: {e!r}")
         if system == "n64" and event == "gameStop":
             tell_achievements()
+            if HEARD.exists():
+                log("voice unit: " + " | ".join(HEARD.read_text(errors="replace").splitlines()[-12:]))
+                HEARD.unlink(missing_ok=True)
         if event == "gameStart" and system != "n64":
             for link in state["links"].values():
                 for cart in link.get("players", {}).values():

@@ -26,7 +26,7 @@ def kart(t): return str(t.U/'roms/n64/Mario Kart 64 (USA).z64')
 def test_reading(tmp_path):
     assert M.notes(M.blank())==[] and M.formatted(M.blank()) and M.notes(TWO)==[{'slot':0,'code':'NKTE','name':'MARIOKART64.A','pages':20},{'slot':1,'code':'NTEA','name':'TETRIS 64.A','pages':3}]
     assert M.read_file(M.DEXDRIVE.ljust(0x1040,b'\0')+KART)==KART and M.read_file(KART)==KART and M.read_file(M.blank()+TWO+M.blank()*2)==TWO and M.read_file(M.blank()*4)
-    for bad in (b'',os.urandom(0x8000),bytes(0x8000),KART[:-1],b'\xff'*0x20000): assert M.read_file(bad) is None
+    for bad in (b'',(b'not a pak'*4000)[:0x8000],bytes(0x8000),KART[:-1],b'\xff'*0x20000): assert M.read_file(bad) is None
     broken=bytearray(TWO); broken[0x101]^=9; assert M.notes(broken)==M.notes(TWO); broken[0x201]^=9; assert M.read_file(bytes(broken)) is None          # the second list saves it
     loop=bytearray(KART); loop[0x100+20]=0; loop[0x101+20]=5; loop[0x101]=sum(loop[0x10A:0x200])&255; assert M.notes(loop)
 def test_games_that_use_one(g):
@@ -113,12 +113,12 @@ def test_bio_refusals(bio,monkeypatch):
 @pytest.mark.parametrize('size',[(1280,720),(640,480)])
 def test_screens(bio,monkeypatch,size):
     t=bio; t.PAKS.mkdir(parents=True); (t.PAKS/'Old pak.mpk').write_bytes(TWO); (t.PAKS/'Junk.mpk').write_bytes(b'z'*99); monkeypatch.setattr(t.esmenu,'usual_emulator',lambda:'mupen64plus'); a=screen(t,monkeypatch,size)
-    go(a,'alt'); label(a,'Bio Sensor'); go(a,'ok'); assert t.has_bio(t.load_state(),t.bio_game()) and [i for i in a.pages[-1]['items'] if i[0]=='Bio Sensor'][0][1]().startswith('On'); label(a,'Bio Sensor'); go(a,'ok'); assert not t.has_bio(t.load_state(),t.bio_game())
+    go(a,'alt'); label(a,'Accessories'); label(a,'Bio Sensor'); go(a,'ok'); assert t.has_bio(t.load_state(),t.bio_game()) and [i for i in a.pages[-1]['items'] if i[0]=='Bio Sensor'][0][1]().startswith('On'); label(a,'Bio Sensor'); go(a,'ok'); assert not t.has_bio(t.load_state(),t.bio_game())
     label(a,'Memory Paks'); label(a,'Junk'); assert a.dialog; a.dialog=None; label(a,'Old pak'); label(a,'Put it in a game'); assert a.pages[-1]['items'][0][0]=='Mario Kart 64' and 'Has a save' in a.pages[-1]['items'][0][1]
     go(a,'ok'); assert a.dialog; go(a,'ok'); assert t.game_pak(kart(t))==TWO and a.pages[-1]['title']=='Memory Paks'
     label(a,'Take one out of a game'); label(a,'Mario Kart 64'); assert a.pages[-1]['title']=='Memory Paks'
     bench(t,monkeypatch,Mem(KART)); label(a,'Copy a real Memory Pak'); assert not a.dialog and any(i[0].startswith('Real Memory Pak') for i in a.pages[-1]['items'])
-    label(a,'Old pak'); label(a,'Delete'); go(a,'left','ok'); assert not (t.PAKS/'Old pak.mpk').exists() and a.pages[-1]['title']=='Memory Paks' and not a.dialog; go(a,'back','back'); assert not a.pages
+    label(a,'Old pak'); label(a,'Delete'); go(a,'left','ok'); assert not (t.PAKS/'Old pak.mpk').exists() and a.pages[-1]['title']=='Memory Paks' and not a.dialog; go(a,'back','back','back'); assert not a.pages
 def test_every_player_has_one(g):
     t,k=g,kart(g); t.PAKS.mkdir(parents=True); f=t.PAKS/'a.mpk'; f.write_bytes(KART); t.put_pak(f,k); f.write_bytes(TWO)
     for n in (3,4): t.put_pak(f,k,n)
