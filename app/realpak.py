@@ -389,6 +389,107 @@ class Cartridge:
         return bytes(out)
 
 
+# ---------------------------------------------------------------- the Memory Pak
+class MemoryPak(Cartridge):
+    """A Memory Pak in one controller. It's plain memory, reached with the same checksummed blocks."""
+    SIZE = 0x8000
+
+    def read_block(self, address):
+        try:
+            return super().read_block(address)
+        except PakError:
+            raise PakError(LOOSE) from None
+
+    def write_block(self, address, data):
+        try:
+            super().write_block(address, data)
+        except PakError:
+            raise PakError(LOOSE) from None
+
+    def check(self):
+        """Whether it really is a Memory Pak: the others answer at this address, which it doesn't use."""
+        self.write_block(POWER, b"\xFE" * 32)
+        first = self.read_block(POWER)[0]
+        self.write_block(POWER, b"\x84" * 32)
+        transfer = self.read_block(POWER)[0] == 0x84
+        self.write_block(POWER, b"\x80" * 32)
+        rumble = self.read_block(POWER)[0] == 0x80
+        self.off()
+        return first == 0xFE or not (transfer or rumble)             # one odd brand repeats whatever it's told
+
+    def off(self):
+        with contextlib.suppress(PakError):                          # big paks of other brands choose their first part with this
+            self.write_block(POWER, bytes(32))
+
+    def _read_all(self, step=None):
+        out = bytearray()
+        for at in range(0, self.SIZE, 32):
+            out += self.read_block(at)
+            if step:
+                step(32)
+        return bytes(out)
+
+    def read_all(self, step=None):
+        """Everything on it, once two readings agree."""
+        last = self._read_all(step)
+        for _ in range(3):
+            data = self._read_all(step)
+            if data == last:
+                return data
+            last = data
+        raise PakError("The Memory Pak gives a different answer each time. Clean its contacts and try again.")
+
+    def _write_all(self, new, old, step=None):
+        for at in range(0, self.SIZE, 32):
+            if old is None or new[at:at + 32] != old[at:at + 32]:
+                self.write_block(at, new[at:at + 32])
+            if step:
+                step(32)
+        if self._read_all(step) != new:
+            raise PakError("The Memory Pak didn't keep what was written.")
+
+    def write_all(self, new, current, step=None):
+        """Replace everything on it, given what it holds now. On any trouble the old content goes back."""
+        global writing
+        if len(new) != self.SIZE or len(current) != self.SIZE:
+            raise PakError("This isn't the size of a Memory Pak.")
+        writing = True
+        try:
+            self._write_all(new, current, step)
+        except PakError as e:
+            try:
+                self._write_all(current, None)
+            except PakError:
+                raise Damaged("The Memory Pak came loose while it was being written, so what's on it is probably damaged. "
+                              "Both versions are safe on this computer. Push it back in and write it again.") from e
+            raise PakError("The Memory Pak didn't keep it, so its old content was put back. Clean its contacts and try again.") from e
+        finally:
+            writing = False
+
+
+LOOSE = "The Memory Pak stopped answering. Check that it's pushed into the controller all the way."
+
+
+def find_memory(adapter):
+    """The Memory Pak on one adapter, or a NotReady that says how far it got."""
+    problem = NotReady("The adapter is there, but no N64 controller answers. Plug the controller in.")
+    for port in (0, 1):
+        answer = next((a for a in (adapter.raw(port, [0]) for _ in range(3)) if len(a) == 3 and a[0] == 5), b"")
+        if len(answer) != 3 or answer[0] != 5:
+            continue
+        if not answer[2] & 1:
+            problem = NotReady("The controller is there, but nothing is in its slot. Put the Memory Pak in.")
+            continue
+        pak = MemoryPak(adapter, port)
+        try:
+            if pak.check():
+                return pak
+            problem = NotReady("The controller has something in its slot, but it isn't a Memory Pak.")
+        except PakError as e:
+            problem = e
+    raise problem
+
+
 # ---------------------------------------------------------------- finding it all
 def find(adapter):
     """The cartridge on one adapter, or a NotReady that says how far it got."""
@@ -413,11 +514,11 @@ def find(adapter):
 
 
 @contextlib.contextmanager
-def connected():
-    """The first real cartridge found. While this is open, the controller itself doesn't work."""
+def connected(find=find, needs="a Transfer Pak"):
+    """The first real cartridge found, or whatever else find looks for. While this is open, the controller itself doesn't work."""
     devices, old = adapters()
     if not devices:
-        raise NotReady("The raphnet adapter that's plugged in is an older model, which can't reach a Transfer Pak." if old else
+        raise NotReady("The raphnet adapter that's plugged in is an older model, which can't reach " + needs + "." if old else
                        "No adapter found.")
     problem = None
     for device in devices:

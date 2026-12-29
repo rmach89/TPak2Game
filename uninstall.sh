@@ -28,7 +28,7 @@ main() {
     fi
     # everything but the user's own files
     for f in "$APP"/* "$APP/.lock"; do
-        case "${f##*/}" in state.json|backups|cartridges|real-cartridges) ;; *) rm -rf "$f" ;; esac
+        case "${f##*/}" in state.json|backups|cartridges|real-cartridges|memory-paks) ;; *) rm -rf "$f" ;; esac
     done
     rm -f "$SYSTEM/logs/tpak2game.log" "$SYSTEM/logs/tpak2game.old"
     [ "$1" = --all ] && rm -rf "${APP:?}"

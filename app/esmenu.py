@@ -70,6 +70,20 @@ def _core_list(n64):
     return None
 
 
+def usual_emulator():
+    """The emulator that Batocera starts N64 games in when nobody picked one."""
+    try:
+        root = _parse("es_systems.cfg")
+    except (OSError, ET.ParseError):
+        root = None
+    for system in root.iter("system") if root is not None else ():
+        if (system.findtext("name") or "").strip() == "n64":
+            for emulator in system.iter("emulator"):
+                if any(c.get("default") == "true" for c in emulator.iter("core")):
+                    return emulator.get("name")
+    return None
+
+
 def available():
     return _n64() is not None
 

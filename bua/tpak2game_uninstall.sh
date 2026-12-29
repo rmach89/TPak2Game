@@ -42,7 +42,7 @@ main() {
     # Program files only; the user's data is asked about below
     for f in "${APP_DIR}"/* "${APP_DIR}/.lock"; do
         case "${f##*/}" in
-            state.json|backups|cartridges|real-cartridges) ;;
+            state.json|backups|cartridges|real-cartridges|memory-paks) ;;
             *) rm -rf "${f}" ;;
         esac
     done

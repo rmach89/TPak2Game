@@ -14,6 +14,8 @@ straight back.
 
 ## Install
 
+Needs Batocera 42 or later.
+
 Connect to Batocera with [SSH](https://wiki.batocera.org/access_the_batocera_via_ssh) and run:
 
 ```
@@ -97,6 +99,7 @@ Press the **left button** (or A) on the main screen.
   date and what's in them. The save from now is kept too, so you can undo it.
 - **Pokédex** lists what you're still missing and where to get it, for one save or all of them together. If another save has it, it says
   which box it's in, so you can bring it over with Move Pokémon.
+- **Memory Paks** and the **Bio Sensor**: see below.
 - **Lineups**, **Move Pokémon** and **Report a problem** are here as well.
 
 ![Older saves with what's in them](images/older.png)
@@ -104,6 +107,31 @@ Press the **left button** (or A) on the main screen.
 ![The Pokédex, with where to find each Pokémon](images/pokedex.png)
 
 > **New in 1.4**, and covered by automated tests only. The Pokédex names one good place for each Pokémon, not every place.
+
+### Memory Paks
+
+Batocera gives every N64 game a Memory Pak (or Controller Pak) of its own, and saving to it just works. This is for moving those saves:
+
+- **Copy a real Memory Pak** to a file, or **write** a file on a real one. That needs one of the adapters under
+  [Real cartridges](#real-cartridges), with the Memory Pak in the N64 controller.
+- **Put it in a game**, and the emulator uses it as player 1's Memory Pak. The old one is kept as a file if it had saves.
+- **Take one out of a game**, to keep it or to put it on a real pak.
+
+Files are in `/userdata/system/add-ons/tpak2game/memory-paks`. You can add your own there: `.mpk`, or `.n64` from a DexDrive.
+
+![Memory Paks, with the saves on one](images/memory-paks.png)
+
+Many N64 games save on their own cartridge instead. Those saves aren't on a Memory Pak, and the app can't copy them from a real cartridge.
+
+> **New in 1.5.** Reading and writing real Memory Paks is **experimental**: it has only been tested against a simulated one.
+
+### Bio Sensor
+
+Tetris 64 came out only in Japan, with a clip that felt your pulse. With Tetris 64 in your library, Tools has a switch for the
+emulator's pretend one, so you can play Bio Tetris. The pulse is always 64. It uses Mupen64Plus, and Tetris 64 has no Memory Pak
+while it's on.
+
+> **New in 1.5.** The emulator plugs the sensor in, but nobody has tried it with Tetris 64 itself yet.
 
 ### Controls
 
@@ -209,7 +237,9 @@ Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same sa
 
 ## Good to know
 
-- It uses **Mupen64Plus-Next**, which comes with Batocera 41 and later on nearly every device. The app switches only the
+- **Batocera 42, 43 and 44** are supported. It has run on a real machine with 44. For 42 and 43 it was checked against their
+  source code, and with 42's own Mupen64Plus.
+- It uses **Mupen64Plus-Next**, which comes with Batocera on nearly every device. The app switches only the
   games you link, because Batocera's default N64 emulator setup has no Transfer Pak.
 - N64 ROMs must be unmodified: the emulator turns the pak on only for versions it knows.
 - Use the games' own saves. Loading an old save state can overwrite newer progress.
