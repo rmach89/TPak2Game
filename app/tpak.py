@@ -1290,7 +1290,9 @@ def status(n64, link):
     if link.get("swap_failed"):
         return False, link["swap_failed"]
     if link.get("players") and conf_get(conf_keys(n64)["core"]) != esmenu.core_name(n64):
-        return False, "Restart the game menu once. Until then only player 1's cartridge is used."
+        if conf_get(conf_keys(n64)["core"]) != esmenu.BASE:
+            return False, "Another emulator is set for this game. Set it to Auto in Advanced Game Options, then plug it in again here."
+        return True, "Everyone's cartridge is used once you've closed this app. Restart the game menu to swap them from there."
     if link.get("players_note"):
         return False, link["players_note"]
     if link.get("live_note") and not (link.get("rescued") and link["live_note"][0]):
@@ -1635,11 +1637,39 @@ def with_emulator(command, emulator, core):
     return [*out, "-emulator", emulator, "-core", core]
 
 
+def own_entry(command):
+    """(command, whether the app may step in). A linked game that still has the emulator's normal entry gets its own one here: that the
+    menu came through the app proves that it has read the add-on files, so it knows the entry. The menu itself shows the
+    cartridge option after its next start, whoever restarts it."""
+    try:
+        if "-core" in command or "-system" not in command or command[command.index("-system") + 1] != "n64":
+            return command, True
+        rom = os.path.abspath(command[command.index("-rom") + 1])
+        with locked():
+            state = load_state()
+            n64, _ = next(links_for(state, "n64", rom), (None, None))
+            if not n64:
+                return command, True
+            keys = conf_keys(n64)
+            if conf_get(keys["emulator"]) != esmenu.EMULATOR or conf_get(keys["core"]) not in (esmenu.BASE, esmenu.core_name(n64)):
+                return command, False                           # someone picked another emulator for it
+            if esmenu.SYSTEMS.exists() and conf_get(keys["core"]) == esmenu.BASE:
+                conf_edit({keys["core"]: esmenu.core_name(n64)})
+                state["restart"] = time.time()
+                save_state(state)
+                log(f"{Path(n64).name} has its own menu entry now")
+        return [*command, "-emulator", esmenu.EMULATOR, "-core", esmenu.BASE], True
+    except Exception as e:                                      # whatever happens, the game starts
+        log(f"menu entry: {e!r}")
+        return command, True
+
+
 def launch(command):
     """Start a game for EmulationStation: in RetroArch, in the standalone emulator, or with a Game Boy accessory."""
     if play_gadget(command):
         sys.exit(0)
-    n64, several, engine = make_ready(command)
+    command, ours = own_entry(command)
+    n64, several, engine = make_ready(command) if ours else (None, False, False)
     if hippos.ON:
         sys.exit(launch_on_hippos(command, several))
     if not several:

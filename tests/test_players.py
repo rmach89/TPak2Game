@@ -80,7 +80,7 @@ def test_four_players(m,hooks):
     for i,(w,b) in enumerate(before.items(),1): assert S(t,w).read_bytes()==bytes([i])+b[1:]                  # each one's own, clock kept
     new=srm.read_bytes(); assert new[:0x28800]==old[:0x28800] and new[0x28800:0x28804]==b'NEW!' and new[0x28804:]==old[0x28800:-4] and not auto.exists()
     c=(U/'system/configs/mupen64/mupen64plus.cfg').read_text(); assert 'player' not in c and 'GB-rom' not in c and 'plugin = 4' not in c and 'R4300Emulator = 2' in c
-    assert t.BIN.read_text()==real and not t.REAL_BIN.exists() and 'playing' not in link(t) and t.status(str(U/ST),link(t))[1].startswith('Restart')
+    assert t.BIN.read_text()==real and not t.REAL_BIN.exists() and 'playing' not in link(t) and t.status(str(U/ST),link(t))[1].startswith('Everyone')
     if hooks: assert not link(t)['wrong_core']
     t.menu_on(True); assert t.status(str(U/ST),link(t))==(True,t.status(str(U/ST),link(t))[1])
     if t.want=='symlink': assert Path(str(U/ST)+'.sav').read_bytes()==S(t,'Rick').read_bytes()
@@ -190,3 +190,18 @@ def test_hardcore_goes_to_retroarch(e):
     t.conf_edit({'global.retroachievements':'1','global.retroachievements.username':'r','global.retroachievements.token':'t'}); assert t.tower(U/ST)=='on'
     t.conf_edit({'global.retroachievements.hardcore':'1'}); assert t.tower(U/ST)=='hardcore'; _,a,seen=start(t); assert 'libretro' in a and seen is None
     t.conf_edit({t.tower_key(U/ST):'on'}); assert t.tower(U/ST)=='on'; t.conf_edit({t.tower_key(U/ST):None,'global.retroachievements':'0'}); assert t.tower(U/ST)=='on'
+def test_any_menu_restart_will_do(m,monkeypatch):
+    """Reported with Pokemon Stadium 2: the menu had been restarted, but not by the app, and GB Tower didn't work."""
+    t=m; t.insert(t.U/ST,t.U/RED,'gb'); core=t.conf_keys(t.U/ST)['core']; assert t.conf_get(core)==t.esmenu.BASE; import xml.etree.ElementTree as E
+    s=next(s for s in E.parse(t.esmenu.SYSTEMS).iter('system') if s.findtext('name')=='n64'); assert "tpak.py' launch) emulatorlauncher" in s.findtext('command') and '-core' not in s.findtext('command')
+    start=['emulatorlauncher','-system','n64','-rom',str(t.U/ST)]; got,ours=t.own_entry(start); assert ours and got==[*start,'-emulator','libretro','-core',t.esmenu.BASE] and t.conf_get(core)==CORE and t.load_state()['restart']
+    assert t.own_entry(start)[0]==got and t.own_entry(got)==(got,True)                     # until the menu starts again, and with the entry's own command
+    other=['emulatorlauncher','-system','n64','-rom',str(t.U/'roms/n64/Super Something 64 (USA).z64')]; assert t.own_entry(other)==(other,True) and t.own_entry(['x','-system','gb','-rom','a'])[1]
+    t.conf_edit({core:'parallel_n64'}); assert t.own_entry(start)==(start,False) and t.conf_get(core)=='parallel_n64'; t.conf_edit({core:None}); assert t.own_entry(start)==(start,False)
+@pytest.mark.parametrize('n',[1,4])
+def test_gb_tower_without_the_apps_restart(e,n):
+    t=e; setup(t,n); core=t.conf_keys(t.U/ST)['core']; assert t.conf_get(core)==t.esmenu.BASE and t.status(str(t.U/ST),link(t))[0]
+    plain=next(s.findtext('command') for s in t.ET.parse(t.esmenu.SYSTEMS).getroot().iter('system') if s.findtext('name')=='n64'); doc=t.ET.parse(t.esmenu.SYSTEMS)
+    for c in doc.getroot().iter('core'):
+        if c.text==CORE: c.set('command',plain)                  # what the menu uses while the game still has the normal entry
+    keep=t.esmenu.SYSTEMS.read_bytes(); doc.write(t.esmenu.SYSTEMS); code,a,seen=start(t); assert a[-4:]==['-emulator','mupen64plus','-core','gliden64'] and '--rsp' in seen['args'] and sorted(k for k in seen if k in '1234')==[str(i) for i in range(1,n+1)] and code==7 and t.conf_get(core)==CORE and t.esmenu.SYSTEMS.read_bytes()==keep

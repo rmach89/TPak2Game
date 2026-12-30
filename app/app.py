@@ -2520,11 +2520,11 @@ class App:
             if tower and ty < y + h - 92:
                 how = tpak.tower(g["path"])
                 ty = self.para({"on": "GB Tower works too: choose it inside Stadium.",
-                                "restart": "GB Tower works once you've restarted the game menu.",
+                                "restart": "GB Tower works too, once you've closed this app.",
                                 "off": "GB Tower is turned off in Advanced Game Options.",
                                 "hardcore": "Off while hardcore achievements are on, because those need RetroArch.",
                                 "no": "Don't use GB Tower: this device can't run it. Play from the Game Boy menu."}[how], tx, ty, tw, 13,
-                               INK if how == "on" else ORANGE)
+                               INK if how in ("on", "restart") else ORANGE)
             n = len(tpak.loaded_carts(link))
             if n > 1 and ty < y + h - 92:
                 ty = self.para(f"{n} cartridges loaded. " + ("To swap them in Advanced Game Options, restart the game menu first."

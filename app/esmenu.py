@@ -153,7 +153,9 @@ def build(games, several=(), app=None, towers=(), gadgets=None, conf=""):
     system = ET.SubElement(systems, "system")
     ET.SubElement(system, "name").text = "n64"
     gadgets = {k: v for k, v in (gadgets or {}).items() if v}
-    if hippos.ON:                                               # every game goes through the app: see hippos.py
+    # Every N64 game goes through the app: on HippOS always (see hippos.py), on Batocera so that a linked game works however the menu
+    # was restarted, even while it still has the emulator's normal entry (see own_entry in tpak.py)
+    if games or hippos.ON:
         ET.SubElement(system, "command").text = first + " ".join(n64.findtext("command").split())
     if games or hippos.ON:
         system.append(emulators)

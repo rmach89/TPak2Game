@@ -145,8 +145,8 @@ included. Super Game Boy borders and colors already work in Batocera's own emula
 ## Use
 
 1. Choose an N64 game, then the Game Boy game to put in it. Only games that work together are listed.
-2. Play either game from its usual menu.
-3. To swap cartridges later without the app, restart the menu once when the app offers to. From then on, the N64 game has
+2. Play either game from its usual menu. For Pokémon Stadium, save in a Pokémon Center first, or it shows a warning.
+3. To swap cartridges later without the app, restart the menu once. The app offers it. From then on, the N64 game has
    **Game Boy Cartridge** in its Advanced Game Options.
 
 ![Swapping the Game Boy cartridge in Pokémon Stadium's Advanced Game Options](images/menu.png)
@@ -497,8 +497,13 @@ replaces the N64 emulator list, the option is left out and you can still swap in
 The developer has one Batocera machine and only some of the hardware, so much of this app has never been tried for real. If you have any of
 these, your report helps, also when everything works:
 
-- [ ] Pokémon Stadium 2, with GB Tower and with several players
-- [ ] Mario Golf, Mario Tennis, Perfect Dark, Mickey's Speedway USA and the Japanese games
+- [x] Pokémon Stadium and Stadium 2 with Pokémon Red and Yellow, GB Tower included *(Batocera 44)*
+- [x] Saving in Pokémon Stadium's GB Tower: the normal Game Boy game goes on from there *(Batocera 44)*
+- [x] Swapping to the Rumble Pak in Mario Golf *(Batocera 44)*
+- [x] Mario Golf and Mickey's Speedway USA see their cartridge: Mario Golf opens its Game Boy menu, and Huey joins the race *(Batocera 44)*
+- [ ] Battles in either Stadium, which need six Pokémon
+- [ ] Pokémon Stadium 2 with several players
+- [ ] Mario Golf with characters from a Game Boy save, and sending their experience back, Mario Tennis, Perfect Dark and the Japanese games
 - [ ] A trade over the link cable
 - [ ] Game Boy accessories: the Printer, the Camera with a webcam, Mystery Gift, the 4-player adapter, and any of the others
 - [ ] A raphnet adapter: copying a cartridge or Memory Pak, and Real controllers
@@ -511,6 +516,22 @@ these, your report helps, also when everything works:
 Try things with saves you can afford to lose. Then press **R1** (or B) in the app, tick **I'm testing something nobody has confirmed yet**, pick what
 you tested and say whether it works. You can also [open an issue](https://github.com/rmach89/TPak2Game/issues). Say what you tried, on which system,
 and what happened.
+
+## Use the Rumble Pak in Mario Golf
+
+Mario Golf reads your Game Boy characters when it starts, and then says to put the Rumble Pak in. An N64 controller has one slot, so on a real N64 you'd
+swap the two by hand. You can press on without it: only the shaking is missing. To swap them:
+
+1. Do your Game Boy transfers first.
+2. Press **Hotkey + the bottom button** for RetroArch's menu.
+3. Go to **Core Options**, **Pak/Controller Options**.
+4. Set **Player 1 Pak** to **rumble**. Press Hotkey + the bottom button to go back to the game.
+5. To switch back, finish your round, then close the game and start it again. The Transfer Pak is back in by itself.
+
+Setting it back to **transfer** during the game isn't enough: Mario Golf only shows its Game Boy screen (Transmit) when it starts. A restart loses an
+unfinished round. A transfer you already finished should be kept, but nobody has tried a real one yet.
+
+This isn't possible with several cartridges, which use another emulator. *Swapping was tested on Batocera 44, the shaking itself wasn't.*
 
 ## Report a problem or a test
 

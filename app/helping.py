@@ -5,6 +5,7 @@ TOPICS = (
     ("Use your team in Pokémon Stadium", "Plug a Game Boy game into an N64 game", (
         "On the main screen, choose the N64 game.",
         "Choose the Game Boy game to put in it. Only ones that work together are listed.",
+        "In the Game Boy game, save in a Pokémon Center first, or Stadium shows a warning.",
         "Close the app and start the N64 game as usual.",
         "Tip: both games use the same save, so what you do in one shows up in the other.")),
     ("Swap cartridges from the game menu", "Without opening this app", (
@@ -49,6 +50,13 @@ TOPICS = (
         "Go to Tools, Accessories, Game Boy accessories, 4-player adapter.",
         "Pick a game that has it, such as F-1 Race, and how many play.",
         "Choose the mode for more players in the game.")),
+    ("Use the Rumble Pak in Mario Golf", "Swap it with the Transfer Pak", (
+        "Do your Game Boy transfers first.",
+        "Press Hotkey + the bottom button for RetroArch's menu.",
+        "Go to Core Options, Pak/Controller Options.",
+        "Set Player 1 Pak to rumble. Press Hotkey + the bottom button to go back to the game.",
+        "To switch back, finish your round, then close the game and start it again. The Transfer Pak is back in.",
+        "Tip: a restart loses an unfinished round. A transfer you already finished should be kept.")),
     ("Trade over the link cable", "Two Game Boys side by side", (
         "Go to Tools, Link cable, New pair, and pick two games.",
         "Close the app and open Game Boy (2 Players) in the main menu.",
