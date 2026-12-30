@@ -3023,7 +3023,7 @@ def open_pokemon(rom, system):
         log(f"move: {save}: {e!r}")
         return None
     header = header_of(rom)
-    return {"path": str(rom), "system": system, "name": nice(rom), "where": where, "data": data, "save": parts,
+    return {"path": str(rom), "system": system, "name": label(rom), "where": where, "data": data, "save": parts,
             "real": header is not None and (REAL / f"{hashlib.sha1(header).hexdigest()[:12]}.sav").exists()}
 
 

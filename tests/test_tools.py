@@ -104,3 +104,18 @@ def test_older_and_dex_screens(t,monkeypatch):
     a=screen(t,monkeypatch,(960,600)); go(a,'alt'); label(a,'Game Boy saves'); a.pages[-1]['sel']=next(i for i,x in enumerate(a.pages[-1]['items']) if 'badge' in x[1]()); go(a,'ok'); label(a,'Put back an older save')
     assert a.pages[-1]['items'][0][0].startswith(('Today','Yesterday')) and '2:00' in a.pages[-1]['items'][0][1]; go(a,'ok'); assert a.dialog['sel']==1; go(a,'left','ok'); assert (U/RS).read_bytes()==old and len(a.pages)==3
     label(a,'Pokédex'); p=a.pages[-1]; assert p['count']==(1,151) and len(p['items'])==150; go(a,'alt'); assert len(p['items'])==151; go(a,'right','pgdn','down','back','back','back','back'); assert not a.pages and a.running
+def test_copies_are_told_apart(t,monkeypatch):
+    U=t.U; (U/RS).write_bytes(save(P.RBY,[mon(1,25),mon(1,1)])); rom=t.new_copy(U/RED,'gb','Page',True)
+    assert {'Pokemon - Red Version','Pokemon - Red Version (Page)'}<={g['name'] for g in t.pokemon_games(t.scan_gb())}
+    a=screen(t,monkeypatch,(1280,720)); long='Pokemon - Yellow Version - Special Pikachu Edition (Page)'
+    for w in (160,200,300): x=a.fit(long,17,w,True); assert x.endswith('… (Page)') and x.startswith('Pok') and a.width(x,17,True)<=w
+    assert a.fit(long,17,2000,True)==long and a.fit(long,17,60,True).endswith('…') and a.fit('Short (Page)',17,300,True)=='Short (Page)' and a.fit('Long ('+'x'*80+')',17,200).endswith('…')
+    a.pick_link(None); rows=lambda:[i[0] for i in a.pages[-1]['items']]; names=rows(); have={x['name'] for x in a.gb if t.save_file(x['path'],x['system']).exists()}
+    assert {'Pokemon - Red Version','Pokemon - Red Version (Page)'}<=have and set(names[:len(have)])==have and len(names)==len(a.gb)>len(have)
+    a.pages[-1]['sel']=0; go(a,'ok'); assert rows()==names[1:]
+@pytest.mark.parametrize('every',[False,True])
+def test_new_copy_shows_at_once(t,monkeypatch,every):
+    U=t.U; a=screen(t,monkeypatch,(1280,720)); a.sel=next(i for i,g in enumerate(a.n64) if g['path']==str(U/ST)); go(a,'ok'); p=a.picker; assert not t.load_state()['links'] and not p['several']
+    if every: a.show_all(); p=a.picker
+    p['sel']=next(i for i,x in enumerate(p['items']) if x.get('path')==str(U/RED)); go(a,'guide'); label(a,'New copy'); a.naming['text']='Page'; go(a,'guide','ok')
+    p=a.picker; assert p['items'][p['sel']]['name'].endswith('(Page)') and p['all']==every and not a.pages and not t.load_state()['links']

@@ -979,7 +979,7 @@ class App:
         self.open_page("Link Cable", "Two Game Boys side by side, with a controller each", items(), fresh=items)
 
     def pick_link(self, first):
-        games = [x for x in self.gb if not first or x["path"] != first["path"]]
+        games = sorted((x for x in self.gb if not first or x["path"] != first["path"]), key=lambda x: not tpak.save_file(x["path"], x["system"]).exists())
         if not games:
             self.tell("No Game Boy games", "Add your Game Boy games to the roms/gb and roms/gbc folders first.")
             return
@@ -1420,15 +1420,17 @@ class App:
 
                 def done():
                     self.pages = []
-                    new = next((i for i, y in enumerate(self.gb) if y["path"] == got["path"]), None)
-                    if self.picker and self.picker["several"] and new is not None:         # straight into this player's pak
-                        player = self.picker["player"]
-                        self.choose(player)
-                        at = [y["path"] for y in self.picker["items"]].index(got["path"]) if got["path"] in [y["path"] for y in self.picker["items"]] else None
+                    if self.picker:
+                        every = self.picker["all"]
+                        self.choose(self.picker["player"])
+                        if every:
+                            self.show_all()
+                        at = next((i for i, y in enumerate(self.picker["items"]) if y["path"] == got["path"]), None)
                         if at is not None:
                             self.picker["sel"] = at
-                            self.pick()
-                            return
+                            if self.picker["several"]:                                      # straight into this player's pak
+                                self.pick()
+                                return
                     self.say(f"Made {tpak.label(got['path'])}")
                 self.job(work, done, "Making the copy...")
 
@@ -1995,6 +1997,9 @@ class App:
     def fit(self, text, size, w, bold=False):
         if self.width(text, size, bold) <= w:
             return text
+        who = re.search(r" \([^()]*\)$", text)                     # a copy's own name tells it apart, so cut before that
+        if who and self.width("…" + who[0], size, bold) <= w * .6:
+            return self.fit(text[:who.start()] + "…", size, w - self.width(who[0], size, bold), bold) + who[0]
         while text and self.width(text + "…", size, bold) > w:
             text = text[:-1]
         return text.rstrip() + "…"

@@ -30,16 +30,13 @@ PROBLEMS = (
 )
 # What nobody has reported to work yet. Take one off this list, and its mark off the README, once someone has
 UNTESTED = (
-    ("Game Boy Printer", "Printing from a Game Boy game"),
     ("Game Boy Camera with a webcam", "Taking photos, or using a picture"),
     ("Infrared for two players", "Mystery Gift and other games"),
     ("4-player adapter", "F-1 Race, Wave Race and others"),
-    ("Accessory in the game menu", "Starting a Game Boy game with one from its options"),
     ("Another Game Boy accessory", "Barcodes, tilt, Pokémon Pikachu 2 and the rest"),
-    ("Link cable", "Trading or battling between two games"),
-    ("Battles in Pokémon Stadium", "With six of your own Pokémon"),
-    ("Pokémon Stadium 2 with several players", "2 to 4 cartridges"),
-    ("Mario Tennis, Perfect Dark or another game", "Also a real transfer in Mario Golf"),
+    ("Battles with 3 or 4 players", "In Pokémon Stadium 1 or 2, each with a cartridge"),
+    ("Mario Golf or Mario Tennis with several players", "2 to 4 cartridges"),
+    ("Another N64 game", "One that isn't Pokémon Stadium, Mario Golf, Mario Tennis or Perfect Dark"),
     ("Real cartridges", "Copying or playing live with a raphnet adapter"),
     ("Real controllers", "N64 controllers, real Memory Paks and Rumble Paks"),
     ("Hey You, Pikachu!", "Talking to Pikachu with a microphone"),

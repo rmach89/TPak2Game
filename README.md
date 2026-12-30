@@ -11,8 +11,8 @@ and **Game Boy accessories**, such as the Printer, infrared and the 4-player ada
 
 ![The main screen](images/main.png)
 
-> **New, and tried on one real Batocera machine so far.** There, Pokémon Stadium loaded a team from a Pokémon Yellow save, GB Tower ran, and
-> the menu option and updates worked. The rest is covered by automated tests only. Copy your `saves` folder somewhere safe before you
+> **New, and tried on one real Batocera 44 machine so far.** There, both Pokémon Stadiums, GB Tower, Mario Golf, Mario Tennis, Perfect Dark, a link
+> cable trade and the Game Boy Printer worked, with virtual controllers. The rest is covered by automated tests only. Copy your `saves` folder somewhere safe before you
 > start, and please [help test it](#help-test-it).
 >
 > **Using something marked *not tested yet*?** Please tell the developer how it went, also when it worked. In the app, press **R1** (or B), tick
@@ -101,7 +101,7 @@ reported using them for real.
 | Accessory | Batocera by itself | With TPak2Game |
 |---|---|---|
 | **Transfer Pak**, player 1 | Only by renaming files and changing settings by hand | Pick a cartridge from a list, with one shared save |
-| **Transfer Paks**, players 2 to 4 | No | Yes, on the N64 games with several cartridges. Tested in Pokémon Stadium |
+| **Transfer Paks**, players 2 to 4 | No | Yes, on the N64 games with several cartridges. Tested in both Pokémon Stadiums |
 | **GB Tower** in Pokémon Stadium | No | Yes, on a PC with Batocera |
 | **Transfer Pak**, real | No | Copy, write back and play live *(not tested yet)* |
 | **Controller Pak** (Memory Pak), emulated | Yes, one per game | Also move saves between games and files *(not tested yet)* |
@@ -125,8 +125,8 @@ These are under **Tools**, **Accessories**, **Game Boy accessories**, and need a
 
 | Accessory | Batocera by itself | With TPak2Game |
 |---|---|---|
-| **Link cable** | Yes, but two different games need a text file made by hand | Pick two games, with their normal saves *(not tested yet)* |
-| **Game Boy Printer** | No | Printouts are saved as pictures *(not tested yet)* |
+| **Link cable** | Yes, but two different games need a text file made by hand | Pick two games, with their normal saves |
+| **Game Boy Printer** | No | Printouts are saved as pictures |
 | **Game Boy Camera** | The game runs | Takes photos with a webcam or a picture, prints them, and saves them as pictures *(not tested yet)* |
 | **4-player adapter** | No | One game on up to four Game Boys *(not tested yet)* |
 | **Infrared**, two players | No | Mystery Gift and other games, for Game Boy Color and the Hudson cartridges with infrared *(not tested yet)* |
@@ -186,8 +186,8 @@ Game Settings.
 Mario Golf and Mario Tennis with two or more cartridges open in Batocera's standalone Mupen64Plus instead of RetroArch,
 because RetroArch's version has room for only one. With one cartridge nothing changes for them.
 
-> **Tested so far:** on one real machine, Pokémon Stadium showed four trainers from four cartridges. Nobody has reported a full
-> match with several people yet, or tried Pokémon Stadium 2, Mario Golf and Mario Tennis with several players.
+> **Tested so far:** on one real machine, both Pokémon Stadiums played a full two-player battle, each side with its own team, and showed
+> four trainers from four cartridges. Battles with three or four players, and Mario Golf and Mario Tennis with several players, haven't been tried.
 
 ### GB Tower
 
@@ -213,7 +213,7 @@ four players and GB Tower all use it. Batocera's own emulators aren't changed, a
 
 You can also hold **F** on a keyboard to run the whole N64 faster.
 
-> **New in 1.3.** Tested on one real machine with Pokémon Stadium (USA) and Pokémon Yellow. Pokémon Stadium 2 hasn't been tried.
+> **New in 1.3.** Tested on one real machine with both Pokémon Stadiums (USA), Pokémon Red and Pokémon Yellow.
 
 ### Link cable
 
@@ -223,10 +223,11 @@ start the pair from **Game Boy (2 Players)** in the main menu.
 ![Pairs of games for the link cable](images/link.png)
 
 - Both games use your normal saves, and both saves are backed up each time.
-- Everyone needs a game with a save of its own. **New copy** makes one.
+- Everyone needs a game with a save of its own. **New copy** makes one. Games that have a save come first in the list.
 - Save in both games before you quit.
 
-> **New in 1.7.** It uses TGB Dual, which comes with Batocera. The app's part is covered by automated tests; no real trade has been tried yet.
+> **New in 1.7.** It uses TGB Dual, which comes with Batocera. On one real machine, two copies of Pokémon Yellow traded and both saves kept it. Battles
+> and Gold, Silver or Crystal haven't been tried.
 
 ### Game Boy accessories
 
@@ -236,7 +237,7 @@ Choose **Accessories** in Tools, then **Game Boy accessories**. Pick an accessor
 save, which is backed up first, and what you do is there when you play it from the usual menu.
 
 **Or start it from the game list.** Open a Game Boy or Game Boy Color game's Advanced Game Options and set **Accessory** to the Printer, for example. From then
-on that game starts with it. Set it back to Auto to play as usual. **New in 1.8.1** *(not tested yet)*.
+on that game starts with it. Set it back to Auto to play as usual. **New in 1.8.1.** Leave the options with Back, not Start, or Batocera may not keep the choice.
 
 - The list has the accessories that at least one of your games is known to use, so not every one suits every game.
 - If something else is needed, such as player 2's game or a barcode, you're asked when the game starts.
@@ -266,7 +267,7 @@ on that game starts with it. Set it back to Auto to play as usual. **New in 1.8.
 Your other Game Boy games keep using Batocera's own emulators. The accessories run in a copy of [GBE+](https://github.com/shonumi/gbe-plus) that comes with
 this app. GitHub checks every week whether there's a newer one, but you only get it with an update of this app.
 
-> **New in 1.8, and not tested with a real game yet.** The Printer, infrared, 4 players and the Camera were tested with small cartridges made for that.
+> **New in 1.8.** The Printer was tested with Pokémon Yellow on one real machine. Infrared, 4 players and the Camera were only tested with small cartridges made for that.
 > The rest follows GBE+'s research on the real accessories. Please [say how it goes](#report-a-problem-or-a-test).
 
 ### Hey You, Pikachu!
@@ -455,7 +456,8 @@ Adapter firmware is updated on a PC, with raphnet's
 
 Press **L1** (or M) on the main screen to move Pokémon between your Game Boy saves, with no link cable. Two games are shown
 side by side: pick a Pokémon and it goes to the party or box that's open on the other side. The next time you start either
-Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same saves.
+Game Boy game and choose Continue, it's there. Pokémon Stadium uses the same saves. If you have several copies of a game, each shows its own name,
+such as "Pokemon - Red Version (Page)".
 
 > Save inside both games and close them first, and **don't load an old save state afterwards**. It brings back the old save,
 > and the moved Pokémon can be lost or doubled.
