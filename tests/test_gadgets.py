@@ -102,7 +102,7 @@ def test_pictures_in_the_game_list(t,menu,monkeypatch):
     a.dialog=None; assert t.pictures_to_menu([red,cry,str(t.U/ST)])==0 and before=={p:p.read_bytes() for p in t.ROMS.rglob('gamelist.xml')}; monkeypatch.setattr(t,'MENU','http://127.0.0.1:9')
     with pytest.raises(t.PakError,match='answer'): t.pictures_to_menu([red])
 def test_which_pictures_are_missing(t,monkeypatch):
-    a=screen(t,monkeypatch,(640,480)); a.dialog=None; monkeypatch.setattr(t,'missing_pictures',lambda *x:[(str(t.U/RED),'USA'),(str(t.U/CRY),'USA')]); monkeypatch.setattr(t,'fetch_picture',lambda p,r:p==str(t.U/CRY)); a.get_pictures(); wait(a); a.draw(); assert [i[0] for i in a.pages[-1]['items']]==[t.nice(RED)] and 'Got 1' in a.pages[-1]['note']
+    a=screen(t,monkeypatch,(640,480)); a.dialog=None; monkeypatch.setattr(t,'missing_pictures',lambda *x:[(str(t.U/RED),'USA'),(str(t.U/CRY),'USA')]); monkeypatch.setattr(t,'own_artwork',dict); monkeypatch.setattr(t,'fetch_picture',lambda p,r,own:p==str(t.U/CRY)); a.get_pictures(); wait(a); a.draw(); assert [i[0] for i in a.pages[-1]['items']]==[t.nice(RED)] and 'Got 1' in a.pages[-1]['note']
 def add_on(t,name): import xml.etree.ElementTree as E; return E.parse(getattr(t.esmenu,name)).getroot()
 def accessories(t): return {s.get('name'):[(c.get('name'),c.get('value')) for c in s.iter('choice')] for s in add_on(t,'FEATURES').iter('system')}
 def test_option_in_the_menu(real,monkeypatch):

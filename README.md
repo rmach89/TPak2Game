@@ -397,8 +397,8 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
   save is put back by itself. You can put any of them back under [Tools](#tools).
 - **Regions.** Shows games for the USA, Europe or Japan.
 - **Game guide.** Every pairing, what it unlocks, and which ones you own.
-- **Cartridge pictures.** Uses the cartridge pictures in your library, and can get missing ones from
-  [ScreenScraper](https://www.screenscraper.fr). Games without one get a plain drawn cartridge.
+- **Cartridge pictures.** Uses the cartridge pictures in your library, and can get missing ones from the app's
+  own artwork and [ScreenScraper](https://www.screenscraper.fr). Games without one get a plain drawn cartridge.
 
 ![The game guide](images/guide.png)
 
@@ -555,7 +555,8 @@ any download, and nothing else is sent. (A copy installed by BUA or SBUA doesn't
 Two other things go online, only when you choose them. **Send** in Report a Problem sends what it showed you, through the relay
 described below. **Get them** for cartridge pictures sends the file name, size and
 checksums of the Transfer Pak games without a picture to ScreenScraper, through a small relay that holds the
-ScreenScraper login ([its code](https://github.com/rmach89/ps5bato/blob/main/relay/worker.js)).
+ScreenScraper login. The relay also hands out the app's own pictures, for games that ScreenScraper has none of; it's asked for
+those by the game's name ([its code](https://github.com/rmach89/ps5bato/blob/main/relay/worker.js)).
 
 ## If something goes wrong
 

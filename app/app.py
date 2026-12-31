@@ -1786,8 +1786,8 @@ class App:
             return
         self.dialog = {
             "title": "Get cartridge pictures?", "sel": 0, "options": [("Get them", self.get_pictures), ("Not now", None)],
-            "text": f"{n} of your Transfer Pak games {'has' if n == 1 else 'have'} no cartridge picture. ScreenScraper may have them. It is sent each "
-                    "game's file name and fingerprint. Pictures go in this app's own folder; your game lists aren't changed. "
+            "text": f"{n} of your Transfer Pak games {'has' if n == 1 else 'have'} no cartridge picture. This app's own artwork or ScreenScraper may have them. "
+                    "ScreenScraper is sent each game's file name and fingerprint. Pictures go in this app's own folder; your game lists aren't changed. "
                     "You can do this later from the guide."}
 
     def all_games(self):
@@ -1825,11 +1825,12 @@ class App:
         count, missing = [0], []
 
         def work():
+            own = tpak.own_artwork()
             for i, (path, region) in enumerate(todo):
                 if self.cancel.is_set():
                     break
                 self.busy, self.dirty = f"Getting picture {i + 1} of {len(todo)}...", True
-                got = tpak.fetch_picture(path, region)
+                got = tpak.fetch_picture(path, region, own)
                 count[0] += got
                 if not got:
                     missing.append(tpak.nice(path))
@@ -1841,8 +1842,8 @@ class App:
             self.cancel = None
             self.say(f"Got {count[0]} picture{'' if count[0] == 1 else 's'}" + (f", {len(missing)} not found" if missing else ""))
             if missing:
-                tpak.log("no cartridge picture on ScreenScraper: " + ", ".join(missing))
-                self.open_page("Not on ScreenScraper", f"Got {count[0]}. These have no cartridge picture there", [(name, "The app draws a plain cartridge", lambda: None) for name in missing])
+                tpak.log("no cartridge picture found: " + ", ".join(missing))
+                self.open_page("No picture found", f"Got {count[0]}. Nobody has a cartridge picture of these yet", [(name, "The app draws a plain cartridge", lambda: None) for name in missing])
 
         self.job(work, done, "Getting pictures...")
 

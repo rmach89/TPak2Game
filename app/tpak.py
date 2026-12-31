@@ -471,10 +471,55 @@ def fingerprint(path):
     return f"{zlib.crc32(data):08X}", hashlib.md5(data).hexdigest().upper(), hashlib.sha1(data).hexdigest().upper(), len(data)
 
 
-def fetch_picture(path, region):
-    """Get one cartridge picture into the app's own folder. True when there was one."""
+# Cartridge pictures that ScreenScraper lacks, from a private repository that the same relay reads
+ART_MARK = {"X-Transfer-Pak": "artwork-1", "User-Agent": "transfer-pak-batocera/1"}
+ART_FILE = re.compile(r"(n64|gb|gbc)/([^/]+)/cartridge(?:-(us|eu|jp))?\.(?:png|jpe?g)", re.I)
+ART_REGIONS = {"USA": "us", "Europe": "eu", "Japan": "jp"}
+
+
+def ask_artwork(page, limit):
+    """One answer from the app's own artwork, or None. It's an extra, so a problem with it never stops ScreenScraper."""
+    address = RELAY.replace("/screenscraper/", "/artwork/") + page
+    try:
+        with urllib.request.urlopen(urllib.request.Request(address, headers=ART_MARK), timeout=20) as reply:
+            data = reply.read(limit + 1)
+    except (OSError, ValueError) as e:
+        log(f"own artwork: {e!r}")
+        return None
+    return data if len(data) <= limit else None
+
+
+def own_artwork():
+    """{(system, game's name, region or ""): file}: the app's own cartridge pictures."""
+    try:
+        files = json.loads(ask_artwork("list", 2_000_000) or b"{}")["files"]
+        found = [(ART_FILE.fullmatch(name), name) for name in files]
+    except (ValueError, KeyError, TypeError):
+        return {}
+    return {(m[1].lower(), norm(m[2]), (m[3] or "").lower()): name for m, name in found if m}
+
+
+def own_picture(own, path, system, region):
+    """The app's own picture of this game: of its region, or one for every region."""
+    systems = (system,) if system == "n64" else (system, "gbc" if system == "gb" else "gb")      # people mix those two folders
+    name = next((own[key] for s in systems for r in (ART_REGIONS.get(region, "us"), "") if (key := (s, norm(nice(path)), r)) in own), None)
+    return ask_artwork("file/" + urllib.parse.quote(name), MAX_PICTURE) if name else None
+
+
+def keep_picture(path, system, picture):
+    """Put a picture in the app's own folder. False when it isn't one."""
+    ext = next((e for magic, e in ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg")) if picture and picture.startswith(magic)), None)
+    if ext:
+        write_atomic(PICTURES / system / (path.stem + ext), picture)
+    return bool(ext)
+
+
+def fetch_picture(path, region, own=None):
+    """Get one cartridge picture into the app's own folder. True when there was one. own: what own_artwork() gave."""
     path = Path(path)
     system = next(s for s in SS_SYSTEMS if ROMS / s in path.parents)
+    if own and keep_picture(path, system, own_picture(own, path, system, region)):
+        return True
     asked = {"output": "json", "systemeid": SS_SYSTEMS[system], "romtype": "rom", "romnom": path.name}
     found = fingerprint(path)
     if found:
@@ -494,11 +539,7 @@ def fetch_picture(path, region):
     if not carts:
         return False
     picture = ask_relay(carts[0]["url"] + "&maxwidth=640&maxheight=640", MAX_PICTURE)
-    ext = next((e for magic, e in ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg")) if picture and picture.startswith(magic)), None)
-    if not ext:
-        return False
-    write_atomic(PICTURES / system / (path.stem + ext), picture)
-    return True
+    return keep_picture(path, system, picture)
 
 
 def missing_pictures(n64, gb, art):

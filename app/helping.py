@@ -62,10 +62,10 @@ TOPICS = (
         "Close the app and open Game Boy (2 Players) in the main menu.",
         "Start the pair and trade as on two real Game Boys.",
         "Save in both games before you quit.")),
-    ("Get cartridge pictures", "From ScreenScraper", (
+    ("Get cartridge pictures", "From this app and ScreenScraper", (
         "On the main screen, press Start (G) for the Game Guide.",
         "Press the top button (P) and choose Get them.",
-        "Afterwards you see which games ScreenScraper has no cartridge picture for.",
+        "Afterwards you see which games have no cartridge picture anywhere.",
         "Tip: Cartridge pictures, under Tools, puts them in the menu's own game list too.")),
     ("Move Pokémon without a cable", "Between two saves", (
         "Save in both games and close them.",

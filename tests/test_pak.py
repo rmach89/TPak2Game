@@ -151,6 +151,20 @@ def test_pictures(t,relay):
     assert any(c['media']=='support-2D(us)' for c in pics) and any(c['media']=='support-2D(jp)' for c in pics) and all(c['media'].startswith('support-2D') for c in pics)
     assert t.find_art({},U/'roms/n64/Mario Golf (USA).v64')==str(t.PICTURES/'n64/Mario Golf (USA).png')
     assert before=={p:p.read_bytes() for p in (U/'roms').rglob('*') if p.is_file()} and len(t.missing_pictures(t.scan_n64(),t.scan_gb(),{}))==sum(not v for v in res.values())
+def test_own_artwork(t,relay):
+    U=t.U; q=lambda *f:get(relay+'/set?'+'&'.join('art='+urllib.parse.quote(x) for x in f)); calls=lambda:[c for c in json.loads(get(relay+'/calls')) if 'romnom' in c]
+    ten=U/'roms/n64/Mario Tennis (Europe).z64'; assert t.own_artwork()=={}      # an empty repository
+    q('n64/Mario Tennis/cartridge-eu.png','gbc/Pokemon - Red Version/cartridge.png','n64/Perfect Dark/cartridge-jp.png','README.md','n64/Mario Golf/box.png','n64/../cartridge.png')
+    own=t.own_artwork(); assert set(own)=={('n64','mario tennis','eu'),('gbc','pokemon red version',''),('n64','perfect dark','jp')}
+    calls(); assert t.fetch_picture(ten,'Europe',own) and t.fetch_picture(U/RED,'USA',own) and calls()==[]      # ScreenScraper isn't asked; gb and gbc are one
+    assert t.find_art({},ten)==str(t.PICTURES/'n64/Mario Tennis (Europe).png')
+    (t.PICTURES/'n64/Mario Tennis (Europe).png').unlink(); assert not t.fetch_picture(ten,'USA',own) and len(calls())==1     # another region's is not used
+    assert t.fetch_picture(U/'roms/n64/Perfect Dark (USA) (Rev 1).zip','USA',own)      # ScreenScraper's instead
+    q('x'); assert not t.fetch_picture(ten,'Europe',own)       # gone since the list was read
+    for h in ({},{'X-Transfer-Pak':'screenscraper-1'},{'X-Switch2-Batocera':'artwork-1'}):
+        with pytest.raises(urllib.error.HTTPError) as e: get(relay+'/transferpak/artwork/list',h)
+        assert e.value.code==403
+    t.RELAY='http://127.0.0.1:9/transferpak/screenscraper/'; assert t.own_artwork()=={}      # no relay, or one without this yet
 def test_relay_keeps_the_login(t,relay):
     H={'X-Transfer-Pak':'screenscraper-1'}; body=get(t.RELAY+'jeuInfos.php?romnom=x&systemeid=14&devid=evil',H).decode()
     assert 'SECRETPW' not in body and 'DEVNAME' not in body and '/transferpak/screenscraper/mediaJeu.php' in body.replace('\\/','/')
