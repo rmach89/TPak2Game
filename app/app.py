@@ -79,6 +79,7 @@ class App:
         self.game_on = None     # {"session", "since", "surface", "paper", "menu"}: a Game Boy game with an accessory
         self.naming = None      # {"title", "ask", "empty", "text", "key", "max", "done", "back"}: the on-screen keyboard for a name
         self.state = tpak.load_state()
+        self.kid = tpak.kid_mode()      # swapping cartridges, the Pokédex, Move Pokémon and lineups; everything else stays as it was set
         self.region, self.extras = self.state.get("region"), bool(self.state.get("japan_extras"))
         self.restart = False
         self.running, self.dirty, self.result, self.worker = True, True, None, None
@@ -172,8 +173,8 @@ class App:
         self.dirty = True
 
     def refresh(self):
-        self.state = tpak.load_state()
-        self.restart = tpak.needs_restart(self.state)
+        self.state, self.kid = tpak.load_state(), tpak.kid_mode()
+        self.restart = tpak.needs_restart(self.state) and not self.kid
         known = {g["path"] for g in self.library}
         self.library += [tpak.n64_game(p) for p in self.state["links"] if p not in known and Path(p).exists()]
         # hide an archive once its unpacked copy is there
@@ -260,7 +261,7 @@ class App:
 
     def fill_picker(self):
         p = self.picker
-        first = ([NONE] if p["several"] else []) + ([REAL] if p["player"] == 1 else [])     # a real one goes in player 1's pak
+        first = ([NONE] if p["several"] else []) + ([REAL] if p["player"] == 1 and not self.kid else [])     # a real one goes in player 1's pak
         p["items"] = first + (self.gb if p["all"] else p["right"])
         p["sel"] = min(len(first), max(0, len(p["items"]) - 1))
 
@@ -299,7 +300,9 @@ class App:
             self.job(lambda: tpak.insert(g["path"], x["path"], x["system"], self.matches(g)),
                      lambda: self.inserted(g, x), "Inserting the cartridge...")
 
-        if g["archive"]:
+        if g["archive"] and self.kid:
+            self.tell("Ask a grown-up", "This N64 game has to be unpacked first. That can't be done in Kid mode.")
+        elif g["archive"]:
             self.dialog = {
                 "title": "Unpack this N64 game?", "sel": 0, "options": [("Unpack and insert", go), ("Cancel", None)],
                 "text": "The Transfer Pak needs an unzipped N64 ROM. This puts an unpacked copy beside the original "
@@ -692,6 +695,13 @@ class App:
             self.pages = []
             fn()
         g, items = self.game(), []
+        if self.kid:
+            items = [("Pokédex", "What you're still missing, and where to get it", self.open_dex),
+                     ("Move Pokémon", "From one Game Boy save to another", lambda: leave(self.open_mover))]
+            if g and not g["archive"] and tpak.several_players(g["path"]):
+                items.append(("Lineups", f"Who has which cartridge in {g['name']}", lambda: self.open_lineups(g)))
+            self.open_page("Tools", "Kid mode", items)
+            return
         if self.restart:
             items.append(("Restart the game menu", "Puts the cartridge option in the N64 game's Advanced Game Options", self.ask_restart))
         items.append(("Game Boy saves", "See what's in them, make a copy for someone, or put back an older save", self.open_saves))
@@ -1483,7 +1493,10 @@ class App:
             def named(name):
                 now = tpak.lineup_now(g["path"])
                 store = lambda: self.job(lambda: tpak.save_lineup(name, now), lambda: (again(), self.say(f"{name} is kept")), "One moment...")
-                if any(x["name"] == name for x in self.state.get("lineups", [])):
+                taken = any(x["name"] == name for x in self.state.get("lineups", []))
+                if taken and self.kid:
+                    self.tell("Pick another name", f"There already is a lineup called {name}.")
+                elif taken:
                     self.dialog = {"title": f"Replace {name}?", "sel": 1, "options": [("Replace it", store), ("Cancel", None)], "text": "There already is a lineup with this name."}
                 else:
                     store()
@@ -1498,7 +1511,7 @@ class App:
                     self.say(f"{one['name']} is plugged in")
                 self.job(lambda: tpak.use_lineup(g["path"], one["carts"], self.matches(g)), done, "Inserting the cartridges...")
             drop = lambda: self.job(lambda: tpak.delete_lineup(one["name"]), again, "One moment...")
-            self.dialog = {"title": one["name"], "sel": 0, "options": [("Plug them in", use), ("Delete", drop), ("Cancel", None)],
+            self.dialog = {"title": one["name"], "sel": 0, "options": [("Plug them in", use)] + ([] if self.kid else [("Delete", drop)]) + [("Cancel", None)],
                            "text": f"This changes who has which cartridge in {g['name']}. Saves aren't touched."}
 
         def side(p, x, y, w, h):
@@ -1653,7 +1666,7 @@ class App:
             start = lambda: self.start_mover(found["games"])
             self.dialog = {
                 "title": "Before you move Pokémon", "sel": 0,
-                "options": [("Continue", start), ("Don't show again", lambda: (tpak.set_options(hide_move_warning=True), start())), ("Cancel", None)],
+                "options": [("Continue", start)] + ([] if self.kid else [("Don't show again", lambda: (tpak.set_options(hide_move_warning=True), start()))]) + [("Cancel", None)],
                 "text": "Save inside both games and close them first. Afterwards, start each game and choose Continue. "
                         "Don't load an old save state: it brings back the old save, and the moved Pokémon can be lost or doubled."}
 
@@ -1755,7 +1768,7 @@ class App:
 
     def offer_update(self):
         """When a newer release was found, ask as soon as nothing else is on screen."""
-        if not self.newer or self.busy or self.dialog or self.inside():
+        if not self.newer or self.kid or self.busy or self.dialog or self.inside():
             return
         new, self.newer = self.newer, None
         if self.state.get("skip_update") == new:
@@ -1774,7 +1787,7 @@ class App:
 
     def offer_pictures(self):
         """Once, the first time some are missing."""
-        if self.state.get("asked_pictures") or not tpak.missing_pictures(self.library, self.gb, self.art):
+        if self.kid or self.state.get("asked_pictures") or not tpak.missing_pictures(self.library, self.gb, self.art):
             return
         tpak.set_options(asked_pictures=True)
         self.ask_pictures()
@@ -1871,6 +1884,9 @@ class App:
             return
         if a in ("l1", "r1"):                                  # a pad's shoulder buttons
             a = ("pgup" if a == "l1" else "pgdn") if self.inside() else "move" if a == "l1" else "report"
+        if self.kid and (a in ("guide", "report", "restart", "japan") or a in ("left", "right") and not self.inside()):
+            if not self.writing():                             # not for kids: regions, the guide, reports, loading and what a cartridge's page does
+                return
         if a == "restart":                                     # the R key
             a = "alt" if self.inside() or not self.restart else a
         if self.writing():
@@ -2416,7 +2432,10 @@ class App:
 
     def draw_home(self):
         self.logo("TPak2Game", 22, 10, 38 if self.W > 800 else 32)
-        if self.region:
+        if self.kid:
+            self.plate(PLATE, self.W - 148, 20, 124, 38, 19)
+            self.text("Kid mode", self.W - 86, 28, 17, INK, True, align="center")
+        elif self.region:
             self.region_bar()
         y = 76
         if self.restart:
@@ -2432,10 +2451,10 @@ class App:
                                                               "to roms/n64, then open this again. The guide lists them all.")
                 if self.library:
                     title = f"No games from {self.region}"
-                    text = "You have Transfer Pak games from another region. Press left or right to change the region."
+                    text = "You have Transfer Pak games from another region. " + ("Ask a grown-up to change the region." if self.kid else "Press left or right to change the region.")
                 self.text(title, self.W / 2, y + 98, 25, YELLOW, True, align="center")
                 self.para(text, self.W / 2 - 260, y + 148, 520, 16, INK, "center")
-            self.hints([("START", "G", "Guide", "guide"), ("w", "A", "Tools", "alt"), ("s", "Esc", "Close", "back")])
+            self.hints(([] if self.kid else [("START", "G", "Guide", "guide")]) + [("w", "A", "Tools", "alt"), ("s", "Esc", "Close", "back")])
             return
         lw = (self.W - 48) * .4
         links = self.state["links"]
@@ -2459,7 +2478,7 @@ class App:
         hints = [("e", "Enter", "Choose", "ok")]
         if g["path"] in links:
             hints.append(("n", "Del", "Eject", "eject"))
-        hints += [("w", "A", "Tools", "alt"), ("START", "G", "Guide", "guide")]
+        hints += [("w", "A", "Tools", "alt")] + ([] if self.kid else [("START", "G", "Guide", "guide")])
         self.hints(hints + [("s", "Esc", "Close", "back")])
 
     def draw_mover(self):
@@ -2511,6 +2530,8 @@ class App:
                 ok, line = tpak.status(g["path"], link)
             except OSError:
                 ok, line = False, "The save could not be read."
+            if self.kid:                                       # restarting isn't theirs to do
+                line = re.sub(r"(?<=[.]) [^.]*[Rr]estart the (?:game )?menu[^.]*[.]", "", line)
             ty = self.para(line, tx, ty, tw, 19, MINT if ok else ORANGE, bold=True) + 5
             save = Path(link["save"])
             if link["ram"] and save.exists() and not link.get("players"):
@@ -2532,7 +2553,7 @@ class App:
                                 "no": "Don't use GB Tower: this device can't run it. Play from the Game Boy menu."}[how], tx, ty, tw, 13,
                                INK if how in ("on", "restart") else ORANGE)
             n = len(tpak.loaded_carts(link))
-            if n > 1 and ty < y + h - 92:
+            if n > 1 and not self.kid and ty < y + h - 92:
                 ty = self.para(f"{n} cartridges loaded. " + ("To swap them in Advanced Game Options, restart the game menu first."
                                if self.restart else "Swap them in this game's Advanced Game Options."), tx, ty, tw, 13, INK)
             if several and not link.get("players") and ty < y + h - 92:
@@ -2609,9 +2630,9 @@ class App:
         now = self.cart_of(p["player"])
         if now and not none:
             hints.append(("n", "Del", f"Take out player {p['player']}'s" if p["several"] and self.W > 900 else "Take out", "eject"))
-        if link and x and not real and not none and x["path"] not in [c["gb"] for c in tpak.carts_in(link).values()]:
+        if not self.kid and link and x and not real and not none and x["path"] not in [c["gb"] for c in tpak.carts_in(link).values()]:
             hints.append(("SELECT", "J", "Unload" if x["path"] in link.get("loaded", ()) else "Load", "japan"))
-        if x and not (real or none) or p["several"] or self.unlisted():
+        if not self.kid and (x and not (real or none) or p["several"] or self.unlisted()):
             hints.append(("START", "G", "More", "guide"))
         if not [i for i in p["items"] if i not in (REAL, NONE)]:                               # nothing fits: say what would
             works = self.works_with(g)

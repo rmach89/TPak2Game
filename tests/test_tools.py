@@ -99,6 +99,27 @@ def test_every_screen_with_a_pad(m,monkeypatch,size):
     assert t.copy_name(t.lineup_now(U/ST)['4'][0])=='Page' and a.picker and not a.pages; go(a,'back','back'); 
     a.running=True; go(a,'alt'); label(a,'Move Pokémon'); assert not a.pages; a.dialog=None; a.mover=None; go(a,'alt'); label(a,'Report a problem'); assert a.report and not a.pages
     go(a,'ok'); a.type_letter('x'); assert a.report['text']=='X'; go(a,'back','back'); assert not a.report
+@pytest.mark.parametrize('size',[(1280,720),(640,480)])
+def test_kid_mode(m,monkeypatch,size):
+    t=m; r=setup(t); U=t.U; n=str(U/ST); cfg=U/'system/configs/emulationstation/es_settings.cfg'; cfg.parent.mkdir(parents=True,exist_ok=True)
+    say=lambda mode:cfg.write_text(f'<?xml version="1.0"?>\n<config>\n\t<string name="UIMode" value="{mode}" />\n\t<string name="UIMode_passkey" value="aaaba" />\n</config>\n')
+    assert not t.kid_mode()                                    # no such file
+    for mode in ('Full','Kiosk','Basic'): say(mode); assert not t.kid_mode()
+    say('Kid'); assert t.kid_mode(); now=t.lineup_now(n); t.save_lineup('Family',now); t.set_options(region='USA',japan_extras=False); keep=lambda:{k:v for k,v in t.load_state().items() if k not in ('links','restart')}
+    monkeypatch.setattr(t,'needs_restart',lambda *x:True); a=screen(t,monkeypatch,size); a.sel=next(i for i,g in enumerate(a.n64) if g['path']==n); before=keep(); text=lambda:{b[0] for b in a.buttons}
+    a.newer='99.0.0'; a.offer_update(); t.set_options(asked_pictures=False); a.refresh(); a.offer_pictures(); assert not a.dialog and not a.restart; t.set_options(asked_pictures=True); a.refresh()
+    for x in ('guide','report','r1','restart','japan','left','right'): go(a,x); assert not (a.guide or a.report or a.dialog or a.pages or a.picker) and a.region=='USA'
+    # swapping, for every player
+    go(a,'ok'); p=a.picker; import app; assert app.REAL not in p['items']; loaded=list(t.load_state()['links'][n]['loaded']); go(a,'guide','japan'); assert not a.pages and t.load_state()['links'][n]['loaded']==loaded
+    go(a,'right'); assert p['player']==2; p['sel']=next(i for i,x in enumerate(p['items']) if x.get('path')==str(U/RED)); go(a,'ok'); assert t.lineup_now(n)['2'][0]==str(U/RED); go(a,'eject'); assert '2' not in t.lineup_now(n); go(a,'back')
+    # three tools and nothing else
+    go(a,'alt'); assert [i[0] for i in a.pages[-1]['items']]==['Pokédex','Move Pokémon','Lineups']
+    label(a,'Lineups'); label(a,'Family'); assert [o[0] for o in a.dialog['options']]==['Plug them in','Cancel']; go(a,'ok'); assert t.lineup_now(n)==now and not a.pages
+    go(a,'alt'); label(a,'Lineups'); go(a,'ok'); a.naming['text']='Family'; go(a,'guide'); assert a.dialog['title']=='Pick another name'; go(a,'ok'); a.pages.clear(); a.naming=None
+    (t.save_file(now['1'][0],now['1'][1])).write_bytes(save(P.RBY,[mon(1,25)])); go(a,'move'); assert not a.report; a.dialog=a.mover=None
+    zipped=next(g for g in a.library if g['archive'] and g['rule']); a.picker={'game':zipped,'note':'','right':a.gb,'items':[a.gb[0]],'sel':0,'top':0,'all':False,'several':False,'player':1}; a.pick(); assert a.dialog['title']=='Ask a grown-up'; a.draw(); go(a,'ok'); a.picker=None
+    assert keep()==before                                      # every setting is as it was
+    say('Full'); a.refresh(); assert not a.kid and a.restart; go(a,'guide'); assert a.guide; go(a,'back','alt'); assert len(a.pages[-1]['items'])>6
 def test_older_and_dex_screens(t,monkeypatch):
     U=t.U; old=filled(P.RBY,[mon(1,25,30,'SPARKY')],[1],2,0,[25]); (U/RS).write_bytes(old); t.backup(U/RS,'gb/'+Path(RS).stem); (U/RS).write_bytes(filled(P.RBY,[mon(1,26)],[3],5,0,[26]))
     a=screen(t,monkeypatch,(960,600)); go(a,'alt'); label(a,'Game Boy saves'); a.pages[-1]['sel']=next(i for i,x in enumerate(a.pages[-1]['items']) if 'badge' in x[1]()); go(a,'ok'); label(a,'Put back an older save')

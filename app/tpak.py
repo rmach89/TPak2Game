@@ -128,6 +128,15 @@ def guess_rule(path, region):
     return next((rule for pattern, rule in NAME_RULES if re.search(pattern, name)), None)
 
 
+def kid_mode():
+    """Whether the game menu is in its Kid mode. It writes that down as soon as it changes."""
+    try:
+        text = (USERDATA / "system/configs/emulationstation/es_settings.cfg").read_text("utf-8", "replace")
+    except OSError:
+        return False
+    return re.search(r'<string\s+name="UIMode"\s+value="Kid"', text) is not None
+
+
 def log(msg):
     with contextlib.suppress(OSError):
         LOG.parent.mkdir(parents=True, exist_ok=True)

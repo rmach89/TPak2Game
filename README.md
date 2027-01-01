@@ -282,6 +282,23 @@ This game needs its own microphone. With the American version in your library, *
 
 > **New in 1.7 and experimental.** It was tested with recorded computer voices through the emulator's own voice unit, not with the game itself.
 
+### Kid mode
+
+When the game menu is in its **Kid** mode (System Settings, User Interface Mode), the app keeps to what's safe for a child. It follows the
+menu by itself, so there's nothing to turn on here.
+
+![The main screen in Kid mode](images/kid-mode.png)
+
+- **They can** plug in, swap and take out cartridges, for players 1 to 4, and use three tools: the **Pokédex**, **Move Pokémon** and **Lineups**.
+- **They can't** change the region, open the guide, unpack zipped games, load or unload cartridges for the menu's own list, use real cartridges,
+  copy or put back saves, delete or replace a lineup, update the app or restart the menu. The other tools are hidden.
+- **Everything you set up before stays on**, such as real controllers, loaded cartridges and lineups. Set up new games in the Full mode first.
+- In Kid mode, the menu only lists games marked for kids. To show TPak2Game there, open its options in Ports while in Full mode, edit its
+  information and turn on **Kidgame**. Do the same for the N64 and Game Boy games they may play.
+
+> **New in 1.10 and not tried on a real machine yet.** How Kid mode is recognised was checked against Batocera's source code. It should be the
+> same on HippOS, but nobody has checked.
+
 ### Tools
 
 ![The Tools page](images/tools.png)
