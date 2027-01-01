@@ -24,3 +24,11 @@ def test_not_now(t,screen,monkeypatch):
     a=screen; begin(a,Bench(('n64',Pak(Cart(rom(0x13,3,8,b'HOMEBREW'),gen1())))),monkeypatch,t); a.act('back'); assert a.dialog is None and not a.busy and not t.save_file(a.real['info']['rom'][0],'gb').exists()
 def test_game_without_a_save(t,screen,monkeypatch):
     a=screen; begin(a,Bench(('n64',Pak(Cart(rom(0x01,0,8,b'NOSAVE'),b'')))),monkeypatch,t); assert a.dialog is None and a.real['info']['rom']
+def test_kid_switches_to_a_real_one(t,screen,monkeypatch):
+    a=screen; before=bytes(gen1()); c=Cart(rom(0x13,3,8,b'HOMEBREW'),before); b=Bench(('n64',Pak(c))); rows=lambda:[i[0] for i in a.real['items']]
+    a.kid=True; monkeypatch.setattr(t,'kid_mode',lambda:True); plug_in(t.realpak,b,monkeypatch); a.open_real(a.game()); a.wait(); assert rows()==['Look again'] and not a.real['info']['rom']      # the game isn't here yet
+    a.kid=False; monkeypatch.setattr(t,'kid_mode',lambda:False); a.real_items(); a.real['sel']=rows().index('Copy game to computer'); a.act('ok'); a.act('ok'); a.wait(); a.act('back')
+    a.kid=True; monkeypatch.setattr(t,'kid_mode',lambda:True); a.real_items(); assert rows()==['Play live: off','Look again']
+    hook=t.USERDATA/'system/scripts/tpak2game'; hook.parent.mkdir(parents=True,exist_ok=True); hook.write_text('#!/bin/sh\n'); hook.chmod(0o755)      # made by the service
+    path=a.real['game']['path']; a.real['sel']=0; a.act('ok'); assert 'live' in a.dialog['title'].lower(); a.act('ok'); a.wait(); assert t.load_state()['links'][path]['live'] and rows()==['Play live: on','Look again']
+    a.real['sel']=0; a.act('ok'); a.wait(); assert not t.load_state()['links'][path].get('live') and bytes(c.ram)==before

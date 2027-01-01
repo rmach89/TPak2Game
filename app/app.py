@@ -261,7 +261,7 @@ class App:
 
     def fill_picker(self):
         p = self.picker
-        first = ([NONE] if p["several"] else []) + ([REAL] if p["player"] == 1 and not self.kid else [])     # a real one goes in player 1's pak
+        first = ([NONE] if p["several"] else []) + ([REAL] if p["player"] == 1 else [])     # a real one goes in player 1's pak
         p["items"] = first + (self.gb if p["all"] else p["right"])
         p["sel"] = min(len(first), max(0, len(p["items"]) - 1))
 
@@ -358,11 +358,11 @@ class App:
         real, items = self.real, []
         info = real["info"]
         if info:
-            if info["ram"]:
+            if info["ram"] and not self.kid:
                 items.append(("Copy save to computer", "Reads the cartridge. Doesn't change it.", self.ask_dump))
-            if info["ram"] and info["rom"]:
+            if info["ram"] and info["rom"] and not self.kid:
                 items.append(("Put save on cartridge", "Replaces the cartridge's save", lambda: self.ask_put()))
-            if not info["rom"]:
+            if not info["rom"] and not self.kid:
                 items.append(("Copy game to computer", "Takes a few minutes", self.ask_copy_game))
             if 0 < info["ram"] <= tpak.LIVE_MAX and info["rom"] and not self.live():
                 items.append(("Play live: off", "Use the real cartridge's save every time", self.toggle_live))
@@ -458,7 +458,8 @@ class App:
             self.job(lambda: tpak.set_live(g["path"], False), self.real_items, "One moment...")
             return
         if g["archive"]:
-            self.tell("Unpack this N64 game first", "Go back and plug any cartridge into it. The app then makes an unpacked copy to use.")
+            self.tell("Ask a grown-up", "This N64 game has to be unpacked first. That can't be done in Kid mode.") if self.kid else \
+                self.tell("Unpack this N64 game first", "Go back and plug any cartridge into it. The app then makes an unpacked copy to use.")
             return
 
         def go():
@@ -2583,7 +2584,8 @@ class App:
         def row(x, px, y, w):
             if x is REAL:
                 self.text("Real cartridge", px, y + 7, 17, YELLOW, True, w=w)
-                self.text("Experimental. Read it, write to it or play live. Needs a raphnet adapter.", px, y + 29, 12, INK, w=w)
+                self.text("Experimental. Play from your own cartridge. Needs a raphnet adapter." if self.kid else
+                          "Experimental. Read it, write to it or play live. Needs a raphnet adapter.", px, y + 29, 12, INK, w=w)
                 return
             if x is NONE:
                 now = tpak.carts_in(link).get(p["player"])
@@ -2669,7 +2671,7 @@ class App:
         if info:
             rom = info["rom"]
             ty = self.para(info["title"], tx, y + 18, tw, 25, YELLOW, bold=True) + 4
-            ty = self.para(f"This is your {tpak.nice(rom[0])}." if rom else "This computer doesn't have this game yet.", tx, ty, tw, 17,
+            ty = self.para(f"This is your {tpak.nice(rom[0])}." if rom else "This computer doesn't have this game yet." + (" Ask a grown-up to copy it first." if self.kid else ""), tx, ty, tw, 17,
                            MINT if rom else ORANGE, bold=True) + 8
             if not info["ram"]:
                 ty = self.para("This cartridge doesn't keep a save, so there is nothing to copy.", tx, ty, tw, 15, INK) + 8

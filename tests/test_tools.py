@@ -110,7 +110,7 @@ def test_kid_mode(m,monkeypatch,size):
     a.newer='99.0.0'; a.offer_update(); t.set_options(asked_pictures=False); a.refresh(); a.offer_pictures(); assert not a.dialog and not a.restart; t.set_options(asked_pictures=True); a.refresh()
     for x in ('guide','report','r1','restart','japan','left','right'): go(a,x); assert not (a.guide or a.report or a.dialog or a.pages or a.picker) and a.region=='USA'
     # swapping, for every player
-    go(a,'ok'); p=a.picker; import app; assert app.REAL not in p['items']; loaded=list(t.load_state()['links'][n]['loaded']); go(a,'guide','japan'); assert not a.pages and t.load_state()['links'][n]['loaded']==loaded
+    go(a,'ok'); p=a.picker; import app; assert app.REAL in p['items']; loaded=list(t.load_state()['links'][n]['loaded']); go(a,'guide','japan'); assert not a.pages and t.load_state()['links'][n]['loaded']==loaded
     go(a,'right'); assert p['player']==2; p['sel']=next(i for i,x in enumerate(p['items']) if x.get('path')==str(U/RED)); go(a,'ok'); assert t.lineup_now(n)['2'][0]==str(U/RED); go(a,'eject'); assert '2' not in t.lineup_now(n); go(a,'back')
     # three tools and nothing else
     go(a,'alt'); assert [i[0] for i in a.pages[-1]['items']]==['Pokédex','Move Pokémon','Lineups']

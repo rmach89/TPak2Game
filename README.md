@@ -289,9 +289,11 @@ menu by itself, so there's nothing to turn on here.
 
 ![The main screen in Kid mode](images/kid-mode.png)
 
-- **They can** plug in, swap and take out cartridges, for players 1 to 4, and use three tools: the **Pokédex**, **Move Pokémon** and **Lineups**.
-- **They can't** change the region, open the guide, unpack zipped games, load or unload cartridges for the menu's own list, use real cartridges,
-  copy or put back saves, delete or replace a lineup, update the app or restart the menu. The other tools are hidden.
+- **They can** plug in, swap and take out cartridges, for players 1 to 4, switch to a real cartridge with **Play live**, and use three tools: the **Pokédex**, **Move Pokémon** and **Lineups**.
+- **They can't** change the region, open the guide, unpack zipped games, load or unload cartridges for the menu's own list, copy a real
+  cartridge's game or save, copy or put back saves, delete or replace a lineup, update the app or restart the menu. The other tools are hidden.
+- **Play live writes to the real cartridge** when the N64 game closes, and that's still [experimental](#real-cartridges). Its game must be on this computer first,
+  so copy it in Full mode.
 - **Everything you set up before stays on**, such as real controllers, loaded cartridges and lineups. Set up new games in the Full mode first.
 - In Kid mode, the menu only lists games marked for kids. To show TPak2Game there, open its options in Ports while in Full mode, edit its
   information and turn on **Kidgame**. Do the same for the N64 and Game Boy games they may play.
