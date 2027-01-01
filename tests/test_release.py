@@ -1,4 +1,4 @@
-import io,re,subprocess,sys,tarfile
+import io,json,os,re,shutil,subprocess,sys,tarfile
 from pathlib import Path
 import pytest
 from test_pak import t  # noqa: F401
@@ -30,3 +30,19 @@ def test_update(t,here,monkeypatch,tmp_path):
     with pytest.raises(t.PakError,match="couldn't be installed"): t.update()
 def test_scripts_parse():
     for f in (*ROOT.glob('*.sh'),*ROOT.glob('bua/*.sh'),*ROOT.glob('app/*.sh')): assert subprocess.run(['bash','-n',str(f)]).returncode==0 and b'\r' not in f.read_bytes()
+def test_install_puts_it_in_ports(tmp_path):
+    data=tmp_path/'userdata'; ports=data/'roms/ports'; ports.mkdir(parents=True); (data/'system').mkdir(); copy=tmp_path/'copy'; shutil.copytree(ROOT/'app',copy/'app',ignore=shutil.ignore_patterns('__pycache__'))
+    for n in ('install.sh','uninstall.sh'): (copy/n).write_text((ROOT/n).read_text().replace('/userdata',str(data)).replace('/usr/lib/hippos',str(tmp_path/'no')))
+    for p in (copy/'app').glob('*.sh'): p.write_text(p.read_text().replace('/userdata',str(data)))
+    tools=tmp_path/'bin'; tools.mkdir()
+    for n in ('batocera-services','curl'): (tools/n).write_text('#!/bin/sh\n'); (tools/n).chmod(0o755)
+    env={**os.environ,'PATH':f'{tools}:{os.environ["PATH"]}'}
+    run=lambda n:subprocess.run(['bash',str(copy/n)],env=env,capture_output=True,text=True)
+    lists=ports/'gamelist.xml'; lists.write_text('<gameList/>'); (ports/'Other.sh').write_text('x')
+    for _ in range(2):
+        r=run('install.sh'); assert r.returncode==0 and 'from Ports' in r.stdout,r.stdout+r.stderr
+        assert {p.name for p in ports.iterdir()}=={'gamelist.xml','Other.sh','TPak2Game.sh','TPak2Game.sh.keys'} and lists.read_text()=='<gameList/>'
+    port=ports/'TPak2Game.sh'; assert os.access(port,os.X_OK) and f'{data}/system/add-ons/tpak2game/run.sh' in port.read_text()
+    assert json.loads((ports/'TPak2Game.sh.keys').read_text())==json.loads((ROOT/'bua/extra/TPak2Game.sh.keys').read_text().replace('/userdata',str(data)))
+    (data/'system/add-ons/tpak2game/tpak.py').unlink()      # nothing to eject here
+    r=run('uninstall.sh'); assert r.returncode==0 and {p.name for p in ports.iterdir()}=={'gamelist.xml','Other.sh'},r.stdout+r.stderr

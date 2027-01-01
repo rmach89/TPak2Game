@@ -12,12 +12,38 @@ APP=$SYSTEM/add-ons/tpak2game
 OLD=$SYSTEM/transfer-pak                 # where versions before the move lived
 SERVICE=$SYSTEM/services/tpak2game
 LOGS=$SYSTEM/logs
+PORT=/userdata/roms/ports/TPak2Game.sh     # its entry in the Ports menu, on Batocera
 
 HIPPOS=; [ -d /usr/lib/hippos ] && HIPPOS=1
 
 fail() {
     echo "TPak2Game was not installed: $1" >&2
     exit 1
+}
+
+# Ports lists any script in its folder, so gamelist.xml isn't touched.
+add_to_ports() {
+    mkdir -p "${PORT%/*}" || return
+    printf '#!/bin/bash\n# TPak2Game, installed by its install.sh\nexec bash "%s/run.sh"\n' "$APP" > "$PORT.new" \
+        && mv "$PORT.new" "$PORT" || return
+    chmod +x "$PORT" 2>/dev/null
+    # Hotkey+Start closes it
+    cat > "$PORT.keys" <<'KEYS'
+{
+    "actions_player1": [
+        {
+            "trigger": [
+                "hotkey",
+                "start"
+            ],
+            "type": "exec",
+            "target": "pkill -f /userdata/system/add-ons/tpak2game/app.py"
+        }
+    ]
+}
+KEYS
+    curl -s -m 10 http://127.0.0.1:1234/reloadgames >/dev/null
+    return 0
 }
 
 main() {
@@ -85,7 +111,9 @@ CHECK
         echo "TPak2Game $(cat "$APP/version.txt") is installed. You'll find it on the desktop, and in the menu under Desktop Shortcuts."
         [ -n "$FIRST" ] && echo "Restart HippOS once before you play, so the menu knows about it."
     else
-        echo "TPak2Game $(cat "$APP/version.txt") is installed. Press F1 in the menu, then open it under Applications."
+        WHERE="open it from Ports, or press F1 in the menu and look under Applications"
+        add_to_ports || WHERE="press F1 in the menu, then open it under Applications. It couldn't be added to Ports"
+        echo "TPak2Game $(cat "$APP/version.txt") is installed: $WHERE."
     fi
 
     case "$HERE" in

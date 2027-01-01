@@ -3,12 +3,13 @@
 # Removes TPak2Game from Batocera or HippOS:
 #   curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/uninstall.sh | bash
 # Takes every cartridge out, puts the N64 games' settings back, and removes the
-# app, its service and its F1 entry. Game saves aren't touched. The app's own
+# app, its service and its F1 and Ports entries. Game saves aren't touched. The app's own
 # backups are kept; add "-s -- --all" after "bash" to delete those too.
 
 SYSTEM=/userdata/system
 APP=$SYSTEM/add-ons/tpak2game
 ES=$SYSTEM/configs/emulationstation
+PORT=/userdata/roms/ports/TPak2Game.sh
 SERVICES=batocera-services; [ -d /usr/lib/hippos ] && SERVICES=hippos-services
 
 main() {
@@ -28,6 +29,7 @@ main() {
         rm -f "$SYSTEM/services/tpak2game"
     fi
     rm -f "$ES/es_systems_tpak2game.cfg" "$ES/es_features_tpak2game.cfg"
+    rm -f "$PORT" "$PORT.keys"
     # everything but the user's own files
     for f in "$APP"/* "$APP/.lock"; do
         case "${f##*/}" in state.json|backups|cartridges|real-cartridges|memory-paks|camera|gameboy) ;; *) rm -rf "$f" ;; esac

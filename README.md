@@ -34,8 +34,9 @@ curl -L https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh | ba
 No SSH? Copy [`install.sh`](https://raw.githubusercontent.com/rmach89/TPak2Game/main/install.sh) to `roms/ports`, update the
 game list and start **install** from Ports.
 
-It installs to `/userdata/system/add-ons/tpak2game`. After that TPak2Game is in the F1 menu, under Applications.
+It installs to `/userdata/system/add-ons/tpak2game`. After that TPak2Game is in **Ports**, and in the F1 menu under Applications.
 On HippOS it's on the desktop, and in the menu under Desktop Shortcuts.
+(The Ports entry is new and not tried on a real machine yet.)
 
 **Updates:** when you open the app and a newer version is out, it offers to update itself. Running the install command again
 does the same. Your links, saves and backups are kept.
@@ -398,7 +399,8 @@ Works with a gamepad, a keyboard or a mouse. On a keyboard, move around with the
 - **Regions.** Shows games for the USA, Europe or Japan.
 - **Game guide.** Every pairing, what it unlocks, and which ones you own.
 - **Cartridge pictures.** Uses the cartridge pictures in your library, and can get missing ones from the app's
-  own artwork and [ScreenScraper](https://www.screenscraper.fr). Games without one get a plain drawn cartridge.
+  own artwork and [ScreenScraper](https://www.screenscraper.fr). Games without one get a plain drawn cartridge. The app's
+  own artwork is new and not tried on a real machine yet.
 
 ![The game guide](images/guide.png)
 
